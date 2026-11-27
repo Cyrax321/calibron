@@ -92,3 +92,83 @@ def load_minari_episodes(dataset_name: str, download: bool = True) -> tuple[list
     is_discrete = False
 
     for ep in dataset.iterate_episodes():
+        obs = np.asarray(ep.observations, dtype=np.float32)
+        actions = np.asarray(ep.actions)
+        rewards = np.asarray(ep.rewards, dtype=np.float32)
+        # Minari stores T+1 observations for T actions
+        if len(obs) == len(actions) + 1:
+            obs = obs[:-1]
+        if actions.ndim == 1 and np.issubdtype(actions.dtype, np.integer):
+            is_discrete = True
+        episodes.append(EpisodeData(observations=obs, actions=actions, rewards=rewards))
+
+    return episodes, is_discrete
+
+
+def build_synthetic_episodes(
+    num_episodes: int = 60,
+    episode_len: int = 40,
+    state_dim: int = 4,
+    action_dim: int = 2,
+    is_discrete: bool = True,
+    seed: int = 42,
+) -> list[EpisodeData]:
+    """Generate reproducible synthetic decision trajectories for CPU tests and CI."""
+    rng = np.random.default_rng(seed)
+    episodes: list[EpisodeData] = []
+    w_true = rng.normal(0.0, 1.0, size=(state_dim, action_dim)).astype(np.float32)
+
+    for _ in range(num_episodes):
+        obs = rng.normal(0.0, 1.0, size=(episode_len, state_dim)).astype(np.float32)
+        logits = obs @ w_true
+        if is_discrete:
+            actions = np.argmax(logits, axis=-1).astype(np.int64)
+            rewards = (actions == np.argmax(obs[:, :action_dim], axis=-1)).astype(np.float32)
+        else:
+            actions = np.tanh(logits).astype(np.float32)
+            rewards = (-np.mean((actions - np.tanh(obs @ w_true)) ** 2, axis=-1) + 1.0).astype(
+                np.float32
+            )
+        episodes.append(EpisodeData(observations=obs, actions=actions, rewards=rewards))
+    return episodes
+
+
+class TrajectoryWindowDataset(Dataset):
+    """Fixed-length causal trajectory windows with return-to-go and next-step targets."""
+
+    def __init__(
+        self,
+        episodes: list[EpisodeData],
+        context_len: int = 20,
+        return_scale: float = 1000.0,
+        scaler: StateScaler | None = None,
+        is_discrete: bool = False,
+        action_dim: int = 3,
+    ) -> None:
+        self.context_len = context_len
+        self.return_scale = return_scale
+        self.scaler = scaler
+        self.is_discrete = is_discrete
+        self.action_dim = action_dim
+
+        self.samples: list[tuple[int, int]] = []
+        self.episodes: list[EpisodeData] = []
+        self.rtgs: list[np.ndarray] = []
+
+        for ep_idx, ep in enumerate(episodes):
+            obs = scaler.transform(ep.observations) if scaler is not None else ep.observations
+            self.episodes.append(EpisodeData(observations=obs, actions=ep.actions, rewards=ep.rewards))
+            self.rtgs.append(compute_returns_to_go(ep.rewards) / max(return_scale, 1e-6))
+            for end_t in range(1, len(ep.rewards) + 1):
+                self.samples.append((ep_idx, end_t))
+
+    def __len__(self) -> int:
+        return len(self.samples)
+
+    def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
+        ep_idx, end_t = self.samples[idx]
+        ep = self.episodes[ep_idx]
+        rtg = self.rtgs[ep_idx]
+
+        start_t = max(0, end_t - self.context_len)
+        length = end_t - start_t
