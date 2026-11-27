@@ -1,138 +1,99 @@
 # Calibron (`calibron-d1`): Calibrated Adaptive Decision Engine
 
-`calibron` is a lightweight, uncertainty-aware neural decision-making architecture designed for sequential control and offline decision intelligence under strict compute and latency budgets. Rather than scaling parameter counts or relying on uncalibrated autoregressive token generation, `calibron-d1` investigates how single-token state-return fusion, adaptive-depth computation, implicit expectile value regularization, and heteroscedastic/evidential uncertainty estimation improve decision quality per FLOP.
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+[![PyTorch 2.1+](https://img.shields.io/badge/PyTorch-2.1+-ee4c2c.svg)](https://pytorch.org/)
+[![CI](https://github.com/Cyrax321/calibron/actions/workflows/ci.yml/badge.svg)](https://github.com/Cyrax321/calibron/actions/workflows/ci.yml)
 
-Full literature analysis, dataset selection rationale, and ablation plans are documented in [research/FIRST_DELIVERABLES.md](research/FIRST_DELIVERABLES.md).
+**Calibron (`calibron-d1`)** is an open-source research codebase implementing a compact, uncertainty-aware sequential decision architecture (**Calibrated Adaptive Decision Engine**). The project investigates whether combining single-token state-return fusion, adaptive-depth computation, implicit expectile value regularization, and calibrated uncertainty heads yields higher decision quality per FLOP than standard autoregressive Decision Transformers and Markovian offline reinforcement learning baselines.
 
----
-
-## 1. Motivation and Research Gaps
-
-Existing offline decision-making architectures exhibit four structural limitations when deployed under tight parameter and latency constraints:
-
-1. **Sequence Token Bloat:** Decision Transformer (Chen et al., 2021) interleaves $(\hat{R}_t, s_t, a_t)$ as three separate tokens per timestep, tripling sequence length to $3K$ and increasing self-attention complexity to $O(9K^2)$.
-2. **Lack of Advantage Grounding:** Pure return-conditioned behavioral cloning weights all transitions matching a target return equally, limiting trajectory stitching across suboptimal demonstrations.
-3. **Uniform Per-Step Compute:** Standard Transformers execute all layers for every timestep regardless of state ambiguity or transition difficulty.
-4. **Uncalibrated Point Predictions:** Deterministic policy heads provide no native epistemic or aleatoric uncertainty signal for out-of-distribution (OOD) detection or risk-sensitive fallback.
+For the full literature review, dataset analysis, and ablation protocol, see [research/FIRST_DELIVERABLES.md](research/FIRST_DELIVERABLES.md).
 
 ---
 
-## 2. Architecture Overview
+## Abstract
 
-`CalibronModel` addresses these gaps through four coupled components:
+Offline sequential decision models typically face a trade-off between expressive trajectory modeling and inference efficiency. Sequence-modeling approaches such as Decision Transformer interleave return-to-go, state, and action tokens into sequences of length $3K$, incurring $O(9K^2)$ attention complexity while lacking explicit advantage weighting or calibrated epistemic uncertainty. Conversely, Markovian value-based methods such as Implicit Q-Learning (IQL) achieve strong trajectory stitching but omit temporal sequence context and out-of-distribution (OOD) uncertainty estimation.
 
-```text
-Inputs at step t: state s_t, return-to-go R_hat_t, previous action a_{t-1}
-   |
-   v
-[1. Gated State-Return Fusion Encoder]
-   |  Fuses s_t, R_hat_t, a_{t-1} -> single compact token z_t in R^d (length K, not 3K)
-   v
-[2. Adaptive-Depth Causal Blocks (x L)]
-   |  Mixture-of-Depths router selects top-k tokens (capacity_ratio c) for Attn + SwiGLU;
-   |  remaining tokens bypass via weighted residual skip connection
-   v
-[3. Final Latent Representation h_t in R^d]
-   +---> [Action Head]    Heteroscedastic (mu, log_std) or Evidential Dirichlet alpha_t
-   +---> [Value Head]     Expectile V(h_t) and Q(h_t, a_t) for advantage weighting
-   +---> [Dynamics Head]  Next-latent-state predictor f_dyn(h_t, a_t) -> h_hat_{t+1}
-```
-
-### Established vs. Proposed Contributions
-
-- **Adopted Techniques:** Gated residual feature weighting (Lim et al., 2021), Pre-LN causal self-attention with RMSNorm and SwiGLU, top-$k$ Mixture-of-Depths routing (Raposo et al., 2024), implicit expectile regression (Kostrikov et al., 2022), and evidential Dirichlet classification (Sensoy et al., 2018).
-- **Proposed Contributions:**
-  1. Single-token state-return-action fusion reducing attention FLOPs by $9\times$ relative to $3K$-token Decision Transformer formulations.
-  2. Joint latent next-state prediction with stop-gradient regularization coupled with advantage-weighted heteroscedastic/evidential action heads.
-  3. Differentiable adaptive-depth routing integrated directly into causal offline decision trajectories.
+`CalibronModel` unifies these paradigms within a sub-3M-parameter causal architecture:
+1. **Single-Token State-Return Fusion:** Compresses $(s_t, \hat{R}_t, a_{t-1})$ into a single gated token per timestep, reducing sequence length from $3K$ to $K$ ($9\times$ fewer attention interactions).
+2. **Adaptive-Depth Causal Backbone:** Applies top-$k$ Mixture-of-Depths routing over Pre-LN causal self-attention and SwiGLU blocks to allocate computation selectively across timesteps.
+3. **Implicit Expectile & Latent Dynamics Regularization:** Couples expectile state-value estimation ($V_\tau, Q$) with a stop-gradient next-latent-state predictor to ground representations in transition dynamics and upweight high-advantage actions.
+4. **Calibrated Uncertainty Heads:** Predicts heteroscedastic Gaussian parameters $(\mu_\theta, \sigma_\theta)$ for continuous control and Dirichlet evidence $\alpha_t$ for discrete control.
 
 ---
 
-## 3. Calibron Model Family
+## Architecture Comparison
 
-The `calibron-d1` specification defines four parameter tiers sharing a common codebase, evaluation protocol, and configuration schema:
-
-| Model Identifier | Parameter Budget | Reference Configuration | Target Deployment Tier |
-| :--- | :--- | :--- | :--- |
-| `calibron-d1-nano` | ~0.3M to 0.6M (Reserved) | `d_model=96, n_layers=2` | Edge and CPU-only inference |
-| `calibron-d1-small` | ~1.5M to 2.3M (Active) | `d_model=192, n_layers=4, n_heads=4` | Single-GPU (Colab T4 16 GB) research baseline |
-| `calibron-d1-core` | ~6M to 10M (Reserved) | `d_model=384, n_layers=6, n_heads=6` | Multi-step planning and complex control |
-| `calibron-d1-pro` | 20M+ (Reserved) | Scaled adaptive backbone | High-stakes and multi-domain decisioning |
+| Model | Tokenization | Temporal Context | Stitching / Value Grounding | Adaptive Compute | Native Uncertainty |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| MLP Behavior Cloning | Single-step $s_t$ | None (Markovian) | None | No | None |
+| Lightweight Transformer | $(s_t, a_{t-1})$, length $K$ | Causal attention | None | No | Softmax entropy (discrete) |
+| Decision Transformer | $(\hat{R}_t, s_t, a_t)$, length $3K$ | Causal attention | Return conditioning only | No | None |
+| **Calibron (`calibron-d1`)** | **Fused $(s_t, \hat{R}_t, a_{t-1})$, length $K$** | **Causal attention** | **Expectile $V_\tau / Q$ + AWR + Latent Dynamics** | **Top-$k$ Mixture-of-Depths** | **Heteroscedastic $\sigma_\theta$ / Evidential Dirichlet** |
 
 ---
 
-## 4. Repository Structure
+## Mathematical Formulation
 
-```text
-calibron/
-├── configs/
-│   ├── calibron-d1-small.yaml   # Architecture hyperparameters
-│   ├── training.yaml            # Optimizer, AMP, expectile, and loss weights
-│   └── dataset.yaml             # Minari/synthetic dataset and split config
-├── research/
-│   └── FIRST_DELIVERABLES.md    # Literature review, math formulation, and roadmap
-├── src/calibron/
-│   ├── config.py                # Typed dataclass configs
-│   ├── models/
-│   │   ├── calibron.py          # CalibronModel implementation
-│   │   └── baselines.py         # MLP, LightweightTransformer, DecisionTransformer
-│   ├── layers/
-│   │   ├── fusion.py            # RMSNorm, SwiGLU, GatedStateReturnEncoder
-│   │   ├── adaptive_block.py    # CausalSelfAttention and AdaptiveDepthCausalBlock
-│   │   └── heads.py             # Action, ExpectileValue, and LatentDynamics heads
-│   ├── datasets/
-│   │   └── minari_loader.py     # Episode-boundary splits, train-only scaler, windowing
-│   ├── training/
-│   │   ├── losses.py            # Expectile, heteroscedastic NLL, evidential, dynamics
-│   │   └── trainer.py           # FP16 AMP trainer, checkpointing, early stopping
-│   ├── evaluation/
-│   │   └── metrics.py           # NLL, MSE/Accuracy, ECE, noise robustness, latency
-│   ├── inference/
-│   │   └── predictor.py         # Safetensors and checkpoint inference wrapper
-│   └── utils/
-│       ├── seed.py              # Deterministic seeding and device selection
-│       └── logging.py           # Console logging and JSONL experiment tracking
-├── scripts/
-│   ├── prepare_data.py          # Dataset preparation and scaler metadata export
-│   ├── train.py                 # Training entry point (with checkpoint resume)
-│   ├── evaluate.py              # Controlled evaluation and perturbation benchmark
-│   ├── export.py                # Safetensors + config + model card export
-│   ├── hf_hub.py                # Hugging Face Hub upload/download CLI
-│   └── colab_t4_run.py          # End-to-end 4-model benchmark and HF publish runner
-├── tests/                       # Unit and integration tests (pytest)
-└── examples/
-    └── inference_example.py
-```
+Let a trajectory window of length $K$ be $\{(s_t, a_t, r_t)\}_{t=1}^K$ with return-to-go $\hat{R}_t = \sum_{j=t}^K r_j$.
+
+### 1. Gated State-Return Fusion
+A context-aware sigmoid gate weights state features conditioned on $(s_t, \hat{R}_t)$ before fusing them with return and previous-action embeddings:
+$$g_t = \sigma(W_g [s_t; \hat{R}_t] + b_g), \quad \tilde{s}_t = g_t \odot \text{LayerNorm}(W_s s_t)$$
+$$z_t = \text{RMSNorm}\big(u_t + \text{SwiGLU}(u_t)\big), \quad u_t = \tilde{s}_t + W_R \hat{R}_t + W_a a_{t-1} + e_t^{\text{pos}}$$
+
+### 2. Adaptive-Depth Causal Routing
+At layer $l \in \{1, \dots, L\}$, a linear router scores each token $p_t^{(l)} = \sigma(w_r^{(l)\top} h_t^{(l-1)})$. Given capacity ratio $c \in (0, 1]$, the top $k = \lceil cK \rceil$ tokens (sorted in temporal order to preserve causality) execute causal self-attention and SwiGLU; unselected tokens bypass via the identity residual path.
+
+### 3. Joint Training Objective
+$$\mathcal{L}_{\text{total}} = \mathcal{L}_{\text{act}} + \lambda_V (\mathcal{L}_V + \mathcal{L}_Q) + \lambda_{\text{dyn}} \mathcal{L}_{\text{dyn}}$$
+- **Action Objective ($\mathcal{L}_{\text{act}}$):** Advantage-weighted heteroscedastic Gaussian NLL for continuous control, or evidential Dirichlet cross-entropy with KL regularization for discrete control, weighted by clipped advantage $w_t = \min(\exp(\beta(Q - V)), w_{\max})$.
+- **Expectile Value Objective ($\mathcal{L}_V + \mathcal{L}_Q$):** Asymmetric $L_2^\tau$ expectile regression on $Q_{\bar{\psi}}(s_t, a_t) - V_\phi(h_t)$ paired with 1-step Bellman TD targets.
+- **Latent Dynamics Objective ($\mathcal{L}_{\text{dyn}}$):** Mean-squared error $\|f_{\text{dyn}}(h_t, a_t) - \text{sg}(h_{t+1})\|_2^2$ with stop-gradient $\text{sg}(\cdot)$ to prevent representation collapse.
 
 ---
 
-## 5. Installation
+## Model Family Specification
+
+| Identifier | Parameter Budget | Configuration | Status | Intended Scope |
+| :--- | :--- | :--- | :--- | :--- |
+| `calibron-d1-nano` | ~0.3M to 0.6M | `d_model=96, n_layers=2` | Reserved | Edge and CPU-only inference |
+| `calibron-d1-small` | ~1.5M to 2.3M | `d_model=192, n_layers=4, n_heads=4` | Active | Single-GPU (Colab T4 16 GB) research baseline |
+| `calibron-d1-core` | ~6M to 10M | `d_model=384, n_layers=6, n_heads=6` | Reserved | Multi-step planning and complex control |
+| `calibron-d1-pro` | 20M+ | Scaled adaptive backbone | Reserved | High-stakes and multi-domain decisioning |
+
+---
+
+## Installation
 
 ```bash
+git clone https://github.com/Cyrax321/calibron.git
+cd calibron
 python -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
 
-# Optional: install MuJoCo bindings for Minari continuous-control benchmarks
+# Optional: MuJoCo runtime for Minari continuous-control benchmarks
 pip install -e ".[mujoco]"
 ```
 
 ---
 
-## 6. Reproducible Experimental Pipeline
+## Experimental Protocol & Usage
 
-### 6.1 Dataset Preparation
-All splits are performed at the episode boundary (`80%` train, `10%` validation, `10%` test) with feature normalization fit strictly on training episodes to prevent temporal leakage.
+All dataset splits are constructed strictly at the **episode boundary** (`80%` train, `10%` validation, `10%` test) with feature scalers fit solely on training episodes to prevent temporal leakage.
 
+### 1. Data Preparation
 ```bash
-# Minari benchmark (e.g., mujoco/hopper/medium-v0)
+# Minari benchmark (default: mujoco/hopper/medium-v0)
 python scripts/prepare_data.py --config configs/dataset.yaml
 
 # Deterministic synthetic benchmark for CPU/CI verification
 python scripts/prepare_data.py --config configs/dataset.yaml --source synthetic
 ```
 
-### 6.2 Training (`calibron-d1-small` and Baselines)
+### 2. Training and Baselines
 ```bash
 python scripts/train.py --model-type calibron --source minari --seed 42
 python scripts/train.py --model-type decision_transformer --source minari --seed 42
@@ -140,12 +101,16 @@ python scripts/train.py --model-type transformer --source minari --seed 42
 python scripts/train.py --model-type mlp --source minari --seed 42
 ```
 
-### 6.3 Evaluation (Accuracy/MSE, Calibration, Latency, Robustness)
+### 3. Evaluation (Accuracy/MSE, Calibration, Latency, Robustness)
 ```bash
-python scripts/evaluate.py --checkpoint checkpoints/calibron/best_model.pt --source minari --output runs/eval_calibron.json
+python scripts/evaluate.py \
+  --checkpoint checkpoints/calibron/best_model.pt \
+  --source minari \
+  --noise-std 0.1 \
+  --output runs/eval_calibron.json
 ```
 
-### 6.4 Export and Hugging Face Hub Deployment
+### 4. Safetensors Export and Hugging Face Hub
 ```bash
 python scripts/export.py \
   --checkpoint checkpoints/calibron/best_model.pt \
@@ -158,30 +123,74 @@ python scripts/hf_hub.py upload \
   --repo-id Cyrax321/calibron-d1-small
 ```
 
-### 6.5 Automated Colab T4 Benchmark Runner
+### 5. Automated Colab T4 Benchmark Runner
 ```bash
 export HF_TOKEN=your_token_here
 python scripts/colab_t4_run.py --repo-id Cyrax321/calibron-d1-small
 ```
 
-### 6.6 Verification Suite
+### 6. Test Suite
 ```bash
 pytest -v
 ```
 
 ---
 
-## 7. Hardware Requirements and Limitations
+## Verification Status & Hardware Profile
 
-- **Training Hardware:** Designed to train in under 1.5 GB VRAM at batch size 64 (`context_len=20`) using `FP16` mixed precision on a single NVIDIA T4 (16 GB VRAM) GPU, with full CPU compatibility for unit tests and lightweight runs.
-- **Current Status:** Architecture, data pipeline, training loop, evaluation harness, and 14 unit/integration tests are implemented and verified on CPU/synthetic benchmarks. Full multi-seed `mujoco/hopper/medium-v0` and `mujoco/halfcheetah/medium-v0` results will be reported after Colab T4 training runs complete.
-- **Limitations:** Trained strictly on offline trajectory benchmarks; out-of-distribution generalization depends on dataset state-action coverage and should not be deployed in safety-critical control loops without domain-specific validation.
+- **Unit & Integration Tests:** All 14 tests in [tests/](tests/) pass on CPU (`pytest -v`), covering episode splitting, leakage-free scaling, forward/backward passes across continuous and discrete action spaces, single-batch overfitting, checkpoint resume, `safetensors` export, and latency measurement.
+- **T4 GPU Compatibility:** Configured for `FP16` mixed precision (`amp`) on NVIDIA T4 (16 GB VRAM) with < 1.5 GB peak training memory at `batch_size=64, context_len=20`.
+- **Empirical Status:** Full multi-seed `mujoco/hopper/medium-v0` and `mujoco/halfcheetah/medium-v0` benchmark tables are pending Colab T4 execution; no simulated or extrapolated MuJoCo results are reported here.
 
 ---
 
-## 8. License and Citation
+## Repository Structure
 
-Released under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE). If you use this codebase or architecture in your research, please cite:
+```text
+calibron/
+├── .github/workflows/ci.yml       # Automated pytest CI pipeline
+├── configs/
+│   ├── calibron-d1-small.yaml     # Architecture hyperparameters
+│   ├── training.yaml              # Optimization, AMP, and loss weights
+│   └── dataset.yaml               # Minari/synthetic dataset configuration
+├── research/
+│   └── FIRST_DELIVERABLES.md      # Literature review, math, and roadmap
+├── src/calibron/
+│   ├── config.py                  # Typed YAML-backed configuration dataclasses
+│   ├── models/                    # CalibronModel and baseline architectures
+│   ├── layers/                    # Fusion, adaptive-depth blocks, and heads
+│   ├── datasets/                  # Minari and synthetic trajectory loaders
+│   ├── training/                  # Losses and FP16/CPU Trainer
+│   ├── evaluation/                # NLL, ECE, perturbation, and latency metrics
+│   ├── inference/                 # DecisionPredictor runtime wrapper
+│   └── utils/                     # Deterministic seeding and JSONL tracking
+├── scripts/                       # CLI entry points for train/eval/export/HF
+├── tests/                         # Unit and integration tests
+└── examples/                      # Minimal inference example
+```
+
+---
+
+## Limitations
+
+- Trained on offline trajectory benchmarks; out-of-distribution generalization depends on dataset state-action coverage.
+- Should not be deployed in safety-critical control loops without domain-specific validation and calibration checks.
+
+---
+
+## References
+
+1. Chen, L., et al. (2021). *Decision Transformer: Reinforcement Learning via Sequence Modeling*. NeurIPS. [arXiv:2106.01345](https://arxiv.org/abs/2106.01345)
+2. Kostrikov, I., Nair, A., & Levine, S. (2022). *Offline Reinforcement Learning with Implicit Q-Learning*. ICLR. [arXiv:2110.06169](https://arxiv.org/abs/2110.06169)
+3. Lim, B., et al. (2021). *Temporal Fusion Transformers for Interpretable Multi-horizon Time Series Forecasting*. IJF. [arXiv:1912.09363](https://arxiv.org/abs/1912.09363)
+4. Sensoy, M., Kaplan, L., & Kandemir, M. (2018). *Evidential Deep Learning to Quantify Classification Uncertainty*. NeurIPS. [arXiv:1806.01768](https://arxiv.org/abs/1806.01768)
+5. Raposo, D., et al. (2024). *Mixture-of-Depths: Dynamically allocating compute in transformer-based language models*. [arXiv:2404.02258](https://arxiv.org/abs/2404.02258)
+
+---
+
+## License and Citation
+
+Licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE).
 
 ```bibtex
 @software{calibron2026,
@@ -189,6 +198,7 @@ Released under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE).
   author  = {Cyrax321},
   year    = {2026},
   version = {0.1.0},
-  license = {AGPL-3.0}
+  license = {AGPL-3.0},
+  url     = {https://github.com/Cyrax321/calibron}
 }
 ```
