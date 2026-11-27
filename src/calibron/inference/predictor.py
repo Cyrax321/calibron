@@ -60,3 +60,54 @@ class DecisionPredictor:
         dev = device or get_device(prefer_gpu=True)
         path = Path(model_dir)
         with open(path / "config.json", "r", encoding="utf-8") as f:
+            cfg = ModelConfig.from_dict(json.load(f))
+        model = build_model(cfg)
+        weights = load_file(str(path / "model.safetensors"), device=str(dev))
+        model.load_state_dict(weights)
+
+        scaler_path = path / "scaler.json"
+        if scaler_path.exists():
+            with open(scaler_path, "r", encoding="utf-8") as f:
+                scaler = StateScaler.from_state_dict(json.load(f))
+        else:
+            scaler = StateScaler()
+        return cls(model=model, config=cfg, scaler=scaler, device=dev)
+
+    @torch.no_grad()
+    def predict(
+        self,
+        states: np.ndarray,
+        returns_to_go: np.ndarray,
+        prev_actions: np.ndarray | None = None,
+    ) -> dict[str, Any]:
+        """Predict action and uncertainty for a single trajectory window (T, state_dim)."""
+        if states.ndim == 2:
+            states_norm = self.scaler.transform(states)
+            s_t = torch.from_numpy(states_norm).unsqueeze(0).to(self.device)
+            r_t = torch.from_numpy(returns_to_go.astype(np.float32)).reshape(1, -1, 1).to(self.device)
+            if prev_actions is None:
+                if self.config.is_discrete:
+                    pa_t = torch.full(
+                        (1, states.shape[0]), self.config.action_dim, dtype=torch.long, device=self.device
+                    )
+                else:
+                    pa_t = torch.zeros(1, states.shape[0], self.config.action_dim, device=self.device)
+            else:
+                pa_t = torch.from_numpy(prev_actions).unsqueeze(0).to(self.device)
+        else:
+            raise ValueError(f"Expected 2D states (T, state_dim), got shape {states.shape}")
+
+        out = self.model(s_t, r_t, pa_t)
+        if self.config.is_discrete:
+            probs = out["probs"][0, -1].cpu().numpy()
+            action = int(np.argmax(probs))
+            return {
+                "action": action,
+                "probs": probs.tolist(),
+                "uncertainty": float(out["uncertainty"][0, -1].item()),
+            }
+        action_vec = out["action_mean"][0, -1].cpu().numpy()
+        return {
+            "action": action_vec.tolist(),
+            "uncertainty": float(out["uncertainty"][0, -1].item()),
+        }
