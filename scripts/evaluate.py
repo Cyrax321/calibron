@@ -10,6 +10,7 @@ from calibron.config import DatasetConfig
 from calibron.datasets import create_dataloaders
 from calibron.evaluation import (
     evaluate_perturbation_robustness,
+    evaluate_rollout,
     measure_inference_latency,
 )
 from calibron.inference import DecisionPredictor
@@ -22,6 +23,9 @@ def main() -> None:
     parser.add_argument("--data-config", type=str, default="configs/dataset.yaml")
     parser.add_argument("--source", type=str, default=None)
     parser.add_argument("--noise-std", type=float, default=0.1)
+    parser.add_argument("--env-id", type=str, default=None, help="Optional Gymnasium env ID for closed-loop rollout")
+    parser.add_argument("--rollout-episodes", type=int, default=10)
+    parser.add_argument("--target-return", type=float, default=3600.0)
     parser.add_argument("--output", type=str, default="runs/eval_results.json")
     args = parser.parse_args()
 
@@ -55,6 +59,21 @@ def main() -> None:
         **metrics,
         **latency,
     }
+    if args.env_id:
+        rollout = evaluate_rollout(
+            predictor.model,
+            env_id=args.env_id,
+            state_dim=predictor.config.state_dim,
+            action_dim=predictor.config.action_dim,
+            context_len=predictor.config.context_len,
+            is_discrete=predictor.config.is_discrete,
+            device=device,
+            scaler=predictor.scaler,
+            n_episodes=args.rollout_episodes,
+            target_return=args.target_return,
+            return_scale=data_cfg.return_scale,
+        )
+        results.update(rollout)
 
     out_path = Path(args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)

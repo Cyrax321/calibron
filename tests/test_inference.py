@@ -8,7 +8,11 @@ from safetensors.torch import save_file
 
 from calibron.config import DatasetConfig, ModelConfig
 from calibron.datasets import StateScaler, create_dataloaders
-from calibron.evaluation import evaluate_perturbation_robustness, measure_inference_latency
+from calibron.evaluation import (
+    evaluate_perturbation_robustness,
+    evaluate_rollout,
+    measure_inference_latency,
+)
 from calibron.inference import DecisionPredictor
 from calibron.models import build_model
 
@@ -70,3 +74,31 @@ def test_evaluation_and_latency_helpers() -> None:
         model, cfg.state_dim, cfg.action_dim, cfg.context_len, False, torch.device("cpu"), n_warmup=2, n_iters=5
     )
     assert lat["median_latency_ms"] > 0.0
+
+
+def test_evaluate_rollout_cartpole() -> None:
+    cfg = ModelConfig(
+        model_type="calibron",
+        state_dim=4,
+        action_dim=2,
+        is_discrete=True,
+        d_model=32,
+        n_layers=2,
+        n_heads=4,
+        d_ff=64,
+        context_len=8,
+    )
+    model = build_model(cfg)
+    rollout = evaluate_rollout(
+        model,
+        env_id="CartPole-v1",
+        state_dim=4,
+        action_dim=2,
+        context_len=8,
+        is_discrete=True,
+        device=torch.device("cpu"),
+        n_episodes=2,
+        target_return=200.0,
+    )
+    assert "rollout_mean_return" in rollout
+    assert rollout["rollout_episodes"] == 2.0

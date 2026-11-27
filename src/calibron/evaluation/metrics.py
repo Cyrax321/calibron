@@ -178,3 +178,90 @@ def measure_inference_latency(
         "p95_latency_ms": float(np.percentile(latencies_ms, 95)),
         "device": device.type,
     }
+
+
+@torch.no_grad()
+def evaluate_rollout(
+    model: nn.Module,
+    env_id: str,
+    state_dim: int,
+    action_dim: int,
+    context_len: int,
+    is_discrete: bool,
+    device: torch.device,
+    scaler: Any | None = None,
+    n_episodes: int = 10,
+    target_return: float = 3600.0,
+    return_scale: float = 1000.0,
+    seed: int = 42,
+) -> dict[str, float]:
+    """Run closed-loop rollouts in a Gymnasium environment and report episode returns."""
+    import gymnasium as gym
+
+    model.eval()
+    model.to(device)
+    env = gym.make(env_id)
+
+    episode_returns: list[float] = []
+    episode_lengths: list[int] = []
+
+    try:
+        for ep_idx in range(n_episodes):
+            obs, _ = env.reset(seed=seed + ep_idx)
+            done = False
+            ep_return = 0.0
+            ep_len = 0
+
+            obs_buf: list[np.ndarray] = []
+            rtg_buf: list[float] = []
+            prev_act_buf: list[Any] = []
+            cur_rtg = target_return / max(return_scale, 1e-6)
+            last_action: Any = action_dim if is_discrete else np.zeros(action_dim, dtype=np.float32)
+
+            while not done:
+                obs_arr = np.asarray(obs, dtype=np.float32)
+                if scaler is not None:
+                    obs_arr = scaler.transform(obs_arr)
+                obs_buf.append(obs_arr)
+                rtg_buf.append(cur_rtg)
+                prev_act_buf.append(last_action)
+
+                win_s = np.stack(obs_buf[-context_len:], axis=0)
+                win_r = np.array(rtg_buf[-context_len:], dtype=np.float32).reshape(1, -1, 1)
+                s_t = torch.from_numpy(win_s).unsqueeze(0).to(device)
+                r_t = torch.from_numpy(win_r).to(device)
+
+                if is_discrete:
+                    win_pa = np.array(prev_act_buf[-context_len:], dtype=np.int64)
+                    pa_t = torch.from_numpy(win_pa).unsqueeze(0).to(device)
+                    out = model(s_t, r_t, pa_t)
+                    action = int(torch.argmax(out["probs"][0, -1], dim=-1).item())
+                    env_action: Any = action
+                    last_action = action
+                else:
+                    win_pa = np.stack(prev_act_buf[-context_len:], axis=0)
+                    pa_t = torch.from_numpy(win_pa).unsqueeze(0).to(device)
+                    out = model(s_t, r_t, pa_t)
+                    action_vec = out["action_mean"][0, -1].cpu().numpy().astype(np.float32)
+                    if hasattr(env.action_space, "low") and hasattr(env.action_space, "high"):
+                        action_vec = np.clip(action_vec, env.action_space.low, env.action_space.high)
+                    env_action = action_vec
+                    last_action = action_vec
+
+                obs, reward, terminated, truncated, _ = env.step(env_action)
+                done = bool(terminated or truncated)
+                ep_return += float(reward)
+                ep_len += 1
+                cur_rtg -= float(reward) / max(return_scale, 1e-6)
+
+            episode_returns.append(ep_return)
+            episode_lengths.append(ep_len)
+    finally:
+        env.close()
+
+    return {
+        "rollout_mean_return": float(np.mean(episode_returns)),
+        "rollout_std_return": float(np.std(episode_returns)),
+        "rollout_mean_length": float(np.mean(episode_lengths)),
+        "rollout_episodes": float(n_episodes),
+    }

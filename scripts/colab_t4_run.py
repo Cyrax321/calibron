@@ -53,18 +53,19 @@ def main() -> None:
             best_ckpt.replace(target_ckpt)
 
         eval_out = Path("runs") / f"eval_{m}.json"
-        run_cmd(
-            [
-                py,
-                "scripts/evaluate.py",
-                "--checkpoint",
-                str(target_ckpt),
-                "--source",
-                args.source,
-                "--output",
-                str(eval_out),
-            ]
-        )
+        eval_cmd = [
+            py,
+            "scripts/evaluate.py",
+            "--checkpoint",
+            str(target_ckpt),
+            "--source",
+            args.source,
+            "--output",
+            str(eval_out),
+        ]
+        if args.source == "minari":
+            eval_cmd.extend(["--env-id", "Hopper-v5", "--rollout-episodes", "10", "--target-return", "3600.0"])
+        run_cmd(eval_cmd)
         with open(eval_out, "r", encoding="utf-8") as f:
             results[m] = json.load(f)
 
