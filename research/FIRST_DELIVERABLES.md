@@ -137,3 +137,81 @@ Given state $s_t \in \mathbb{R}^{d_s}$, previous action $a_{t-1} \in \mathbb{R}^
 $$g_t = \sigma(W_g [s_t; \hat{R}_t] + b_g), \quad \tilde{s}_t = g_t \odot \text{LayerNorm}(W_s s_t)$$
 $$z_t = \text{SwiGLU}(\tilde{s}_t + W_R \hat{R}_t + W_a a_{t-1}) + e_t^{\text{pos}}$$
 
+### 7.2 Adaptive-Depth Layer
+For layer $l \in \{1, \dots, L\}$, a lightweight router computes scalar score $p_t^{(l)} = \sigma(w_r^{(l)\top} h_t^{(l-1)})$. With capacity budget $c \in (0, 1]$, only the top-$k$ ($k = \lceil c K \rceil$) tokens in the sequence pass through causal self-attention and SwiGLU; remaining tokens take the identity residual path (with gradient scaling by $p_t^{(l)}$ on selected tokens so the router is differentiable).
+
+### 7.3 Training Objective & Loss Function
+1. **Advantage-Weighted Heteroscedastic Action Loss:**
+   Using advantage $A_t = Q_\psi(s_t, a_t) - V_\phi(s_t)$ clipped via $w_t = \min(\exp(\beta A_t), w_{\max})$:
+   $$\mathcal{L}_{\text{act}} = \mathbb{E}\left[ w_t \left( \frac{\|a_t - \mu_\theta(h_t)\|^2}{2 \sigma_\theta^2(h_t)} + \frac{1}{2} \log \sigma_\theta^2(h_t) \right) \right]$$
+   *(For discrete actions, we use Evidential Dirichlet cross-entropy + KL regularizer.)*
+2. **Expectile Value Loss (from IQL):**
+   $$\mathcal{L}_V = \mathbb{E}\left[ L_2^\tau\big(Q_{\bar{\psi}}(s_t, a_t) - V_\phi(h_t)\big) \right], \quad L_2^\tau(u) = |\tau - \mathbf{1}(u < 0)| u^2$$
+   $$\mathcal{L}_Q = \mathbb{E}\left[ \big(r_t + \gamma V_\phi(h_{t+1}) - Q_\psi(h_t, a_t)\big)^2 \right]$$
+3. **Latent Predictive Dynamics Loss:**
+   $$\mathcal{L}_{\text{dyn}} = \mathbb{E}\left[ \| f_{\text{dyn}}(h_t, a_t) - \text{sg}(h_{t+1}) \|_2^2 \right]$$
+   where $\text{sg}(\cdot)$ is stop-gradient to prevent representation collapse.
+4. **Total Loss:**
+   $$\mathcal{L}_{\text{total}} = \mathcal{L}_{\text{act}} + \lambda_V (\mathcal{L}_V + \mathcal{L}_Q) + \lambda_{\text{dyn}} \mathcal{L}_{\text{dyn}}$$
+
+### 7.4 Inference Procedure
+At step $t$, feed $(s_t, \hat{R}_t, a_{t-1})$ into the causal window (length $\le K$). Output $\mu_\theta(h_t)$ as the action and $\sigma_\theta(h_t)$ (plus latent dynamics residual $\|f_{\text{dyn}}(h_{t-1}, a_{t-1}) - h_t\|$) as the runtime uncertainty/OOD signal.
+
+### 7.5 Parameter & Complexity Estimate (Default Small Spec: $d=192, L=4, H=4, K=20, c=0.5$)
+- **Parameters:** ~1.4M to 1.8M parameters (roughly 6 to 7 MB in FP32).
+- **Attention FLOPs:** $c \cdot L \cdot K^2 \cdot d$ vs. DT's $L \cdot (3K)^2 \cdot d$ (up to $18\times$ fewer attention FLOPs at $c=0.5$).
+
+---
+
+## 8. Baseline Selection & Experimental Strategy
+
+We will evaluate four models under identical episode splits, normalization, and random seeds (3 seeds per experiment):
+1. **MLP Behavior Cloning / IQL Baseline:** 3-layer MLP (`d=256`) trained with standard BC and IQL.
+2. **Lightweight Causal Transformer Baseline:** Standard Pre-LN causal Transformer (`d=192, L=4`) on $(s_t, a_{t-1})$ without return-conditioning or our heads.
+3. **Decision Transformer (DT):** Standard $(\hat{R}_t, s_t, a_t)$ causal Transformer (`d=192, L=4`, sequence length $3K$).
+4. **CADE-Net (Ours):** Full proposed architecture + systematic ablations (removing gating, removing MoD routing, removing expectile weighting, removing latent dynamics).
+
+### Evaluation Matrix
+- **Decision Quality:** Normalized D4RL/Minari episode return, regret vs. dataset expert.
+- **Predictive Accuracy:** Action MSE / NLL on held-out test episodes.
+- **Calibration & Uncertainty:** Expected Calibration Error (ECE) on discrete tasks, Gaussian NLL and OOD uncertainty separation (in-distribution vs. noisy-state perturbations).
+- **Efficiency & Memory:** Parameter count, FLOPs per step, median inference latency (ms/step on CPU and T4), peak training VRAM.
+- **Robustness:** Return retention under Gaussian state observation noise ($\sigma \in \{0.05, 0.1, 0.2\}$).
+
+---
+
+## 9. Training Methodology
+
+- **Model Dimensions:** $d_{\text{model}} = 192$, $L = 4$ layers, $n_{\text{heads}} = 4$, SwiGLU hidden dim $512$, context window $K = 20$ steps.
+- **Optimization:** `AdamW` ($\text{lr} = 3 \times 10^{-4}$, $\beta = (0.9, 0.99)$, weight decay $10^{-4}$), linear warmup (5% of steps) + cosine decay, gradient clipping at `1.0`.
+- **Batching & Precision:** Batch size $64$ trajectory windows; `FP16` mixed precision on T4 GPU, `FP32` on CPU.
+- **Training Budget:** 50,000 gradient steps (with early stopping on validation NLL/MSE), checkpointing every 5,000 steps, saving config, git hash, seed, and scaler stats with every checkpoint.
+
+---
+
+## 10. Complete Repository Structure
+
+```text
+decision-intelligence/
+├── README.md
+├── LICENSE
+├── CITATION.cff
+├── pyproject.toml
+├── requirements.txt
+├── .gitignore
+├── .github/
+│   └── workflows/
+│       └── ci.yml
+├── configs/
+│   ├── model.yaml
+│   ├── training.yaml
+│   └── dataset.yaml
+├── research/
+│   ├── FIRST_DELIVERABLES.md
+│   ├── literature_review.md
+│   ├── architecture.md
+│   ├── methodology.md
+│   └── experiments.md
+├── src/
+│   └── decision_model/
+│       ├── __init__.py
