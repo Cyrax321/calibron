@@ -125,3 +125,56 @@ Claims of "outperforming frontier models" are invalid unless scoped to **specifi
    - For multi-step/planning variants, apply **GRPO with length-calibrated and format-verifiable rewards** (preserving policy entropy and penalizing infinite loops).
    - Fit **temperature scaling** on a held-out calibration split to minimize ECE and NLL.
 5. **Stage 5 — Checkpoint Souping & Quantization:**
+   - Average weights (model souping) across domain-specialized checkpoints; validate INT4/FP8/GGUF quantization against ECE and accuracy degradation.
+
+---
+
+## 8. Compute & Dataset Requirements Estimate
+
+*(Estimates based on standard QLoRA/full-BF16 fine-tuning scaling for 0.6B–8B dense models; exact throughput depends on sequence length and batching.)*
+
+- **Dataset Scale:**
+  - **SFT + Distillation Core:** 200K–500K high-quality, decontaminated decision examples (covering `noul`, `choice`, `score`, `locate`, and tool-routing) with teacher soft-labels.
+  - **RL / GRPO Planning Split:** 20K–50K verifiable constraint-satisfaction and multi-step planning prompts.
+  - **Calibration Split:** 5K–10K held-out stratified examples for temperature fitting.
+- **Compute Budget (Prototyping to v1):**
+  - **0.6B / 1.7B Tiers:** Trainable on 1–4× H100/A100 (80GB) GPUs in hours to ~1 day per run.
+  - **4B Tier:** 4–8× H100 (80GB) for 1–3 days per full SFT + distillation + GRPO cycle.
+  - **8B Tier:** 8× H100 (80GB) for 2–5 days.
+  - **LoRA/QLoRA Prototyping:** Single 24GB–48GB GPU (e.g., RTX 4090 / A6000 / L40S) is sufficient to validate readout-head mechanics and calibration on 0.6B–4B before full-parameter runs.
+
+---
+
+## 9. Initial Model Specification: `Decision-1` Family
+
+To balance speed, accuracy, and deployment range, the family should share the **Qwen3 Apache 2.0** backbone and a unified **Dual-Mode Decision Interface**:
+
+| Variant | Target Tier | Backbone | Mode | Target VRAM (INT4 / BF16) | Primary Role |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Decision-1-Nano** | Ultra-Small / Edge | `Qwen3-0.6B` (or `ModernBERT-base` 139M) | System 1 (Single-pass readout) | ~0.5 GB / ~1.2 GB | On-device routing, guardrails, binary/choice triage |
+| **Decision-1-Small** | Small (Flagship v1) | `Qwen3-1.7B` | System 1 + optional short CoT | ~1.2 GB / ~3.5 GB | High-throughput API/agent action selection & scoring |
+| **Decision-1-Core** | Medium | `Qwen3-4B` | Hybrid System 1 → System 2 (entropy-gated) | ~2.5 GB / ~8 GB | Complex constraint satisfaction, risk scoring, multi-turn tools |
+| **Decision-1-Pro** | Advanced | `Qwen3-8B` | Adaptive Think-Budget + Readout | ~5 GB / ~16 GB | Multi-step planning, strategic tradeoffs, high-stakes verification |
+
+**Recommended First Build:** Start with **`Decision-1-Small` (`Qwen3-1.7B` + non-causal readout head + temperature calibration)**. It is small enough for rapid iteration on 1–4 GPUs, shares the exact tokenizer/architecture of the 0.6B/4B/8B tiers, and directly tests whether a 1.7B non-autoregressive decision model can match or beat 4B–7B autoregressive baselines on DecisionBench and BFCL.
+
+---
+
+## 10. Staged Experimental Roadmap
+
+### Phase 0: Evaluation Harness & Baselines (Weeks 1–2)
+- Build the unified evaluation harness measuring Accuracy, ECE, NLL, Latency, and Option-Order Consistency across DecisionBench, BFCL, IFEval, and PlanBench subsets.
+- Benchmark off-the-shelf baselines (`ModernBERT-large`, `Qwen3-1.7B`, `Qwen3-4B`, `pplx-decider-flash`) to establish hard Pareto targets.
+
+### Phase 1: Single-Pass Readout Prototype on 1.7B (Weeks 3–5)
+- Implement the joint multi-question formatter, marker-token readout head, and non-causal attention mask on `Qwen3-1.7B`.
+- Run LoRA/full-SFT + teacher logit distillation + temperature scaling.
+- **Gate:** Must beat `Qwen3-1.7B` (autoregressive JSON) on both Accuracy and ECE at ≥3× lower latency before scaling.
+
+### Phase 2: Hybrid System 1 / System 2 Escalation (Weeks 6–8)
+- Add entropy-gated escalation: when `Decision-1-Small/Core` outputs high-entropy/uncertain probabilities, trigger bounded CoT reasoning (trained with length-calibrated GRPO) before final readout.
+- **Gate:** Measurable gain on PlanBench / TravelPlanner / hard constraint tasks without degrading average System 1 latency by >20%.
+
+### Phase 3: Family Scaling & Edge Packaging (Weeks 9–12)
+- Train `Decision-1-Nano` (0.6B) via distillation from `Decision-1-Core` (4B) and scale up to `Decision-1-Pro` (8B).
+- Run checkpoint souping, INT4/FP8/GGUF quantization audits, and publish weights, evaluation scripts, and calibration benchmarks.
