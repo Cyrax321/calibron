@@ -50,3 +50,52 @@ class EvidentialDiscreteHead(nn.Module):
         }
 
 
+class ExpectileValueHead(nn.Module):
+    """Implicit state-value V(h) and state-action Q(h, a) heads for expectile RL."""
+
+    def __init__(self, d_model: int, action_dim: int, is_discrete: bool = False) -> None:
+        super().__init__()
+        self.is_discrete = is_discrete
+        self.action_dim = action_dim
+        self.v_net = nn.Sequential(
+            nn.Linear(d_model, d_model),
+            nn.SiLU(),
+            nn.Linear(d_model, 1),
+        )
+        q_in = d_model + action_dim
+        self.q_net = nn.Sequential(
+            nn.Linear(q_in, d_model),
+            nn.SiLU(),
+            nn.Linear(d_model, 1),
+        )
+
+    def forward_v(self, h: torch.Tensor) -> torch.Tensor:
+        return self.v_net(h).squeeze(-1)
+
+    def forward_q(self, h: torch.Tensor, actions: torch.Tensor) -> torch.Tensor:
+        if self.is_discrete:
+            a_vec = F.one_hot(actions.long(), num_classes=self.action_dim).to(h.dtype)
+        else:
+            a_vec = actions
+        return self.q_net(torch.cat([h, a_vec], dim=-1)).squeeze(-1)
+
+
+class LatentDynamicsHead(nn.Module):
+    """Predicts next latent representation h_{t+1} from (h_t, a_t)."""
+
+    def __init__(self, d_model: int, action_dim: int, is_discrete: bool = False) -> None:
+        super().__init__()
+        self.is_discrete = is_discrete
+        self.action_dim = action_dim
+        self.net = nn.Sequential(
+            nn.Linear(d_model + action_dim, d_model),
+            nn.SiLU(),
+            nn.Linear(d_model, d_model),
+        )
+
+    def forward(self, h: torch.Tensor, actions: torch.Tensor) -> torch.Tensor:
+        if self.is_discrete:
+            a_vec = F.one_hot(actions.long(), num_classes=self.action_dim).to(h.dtype)
+        else:
+            a_vec = actions
+        return self.net(torch.cat([h, a_vec], dim=-1))
