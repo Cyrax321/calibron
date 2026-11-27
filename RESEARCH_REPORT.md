@@ -178,3 +178,35 @@ To balance speed, accuracy, and deployment range, the family should share the **
 ### Phase 3: Family Scaling & Edge Packaging (Weeks 9–12)
 - Train `Decision-1-Nano` (0.6B) via distillation from `Decision-1-Core` (4B) and scale up to `Decision-1-Pro` (8B).
 - Run checkpoint souping, INT4/FP8/GGUF quantization audits, and publish weights, evaluation scripts, and calibration benchmarks.
+
+---
+
+## 11. Colab T4 (16 GB VRAM) Execution & Open-Dataset Plan
+
+To train and validate the first models directly on **Google Colab T4 (16 GB VRAM, Turing `sm_75`)**, the pipeline must respect T4 hardware limits and use 100% open-access Hugging Face datasets.
+
+### 11.1 T4 Hardware Constraints & Required Settings
+Turing (`sm_75`) lacks native `BF16` tensor cores and `FlashAttention-2`. Training configs on T4 must use:
+- **Precision:** `FP16` compute (`fp16=True`, `bnb_4bit_compute_dtype=torch.float16`) with `sdpa` or `eager` attention.
+- **Memory Optimization:** `gradient_checkpointing=True`, `per_device_train_batch_size=1` (or `2`), `gradient_accumulation_steps=8`, and `paged_adamw_8bit` optimizer.
+- **Model Fit on T4 (16 GB):**
+  - `ModernBERT-base` (139M) / `ModernBERT-large` (395M): Fits in FP16 (< 6 GB VRAM) for fast single-pass classification/routing baselines.
+  - `Qwen3-0.6B` (`Decision-1-Nano`): Fits in full LoRA or full fine-tuning (~1.2–1.8 GB base + activations) up to 4K context.
+  - `Qwen3-1.7B` (`Decision-1-Small`): Fits via **4-bit NF4 QLoRA** (~1.0–1.5 GB base weights) with `max_seq_length` capped at **1024–2048 tokens** (using Unsloth or `transformers` + `peft` + `bitsandbytes`).
+  - *Out of scope for T4:* Full-parameter training of `1.7B` in FP16 or `4B`/`8B` models without heavy sequence truncation.
+
+### 11.2 Open-Access Hugging Face Datasets (`load_dataset`)
+All training and evaluation data can be pulled directly via `datasets.load_dataset` with zero paid API generation:
+
+| Capability | Hugging Face Dataset / Collection | Role in Pipeline |
+| :--- | :--- | :--- |
+| **Typed Decisions & Jev-Style Tasks** | `davanstrien/jev-style-decision-models-open-data` (Collection), `akhilaaa3/decision-bench` | Core `noul`, `choice`, and `score` training/eval pairs |
+| **Evaluation & Leaderboards** | `decisionbench/code`, `multimodalart/decision-index-leaderboard` | Standardized scoring, step-skill tagging, and reference baselines |
+| **Tool & Action Selection** | `Salesforce/xlam-function-calling-60k`, `Team-ACE/ToolACE` | Verifiable API selection, parameter mapping, and multi-step orchestration |
+| **Intent Routing (Tool vs. Direct)** | `glaiveai/glaive-function-calling-v2` | Teaching abstention/routing when no external tool is needed |
+
+### 11.3 T4 Training Recipe (Recommended First Colab Run)
+1. **Run 1 — Fast Baseline (`ModernBERT-base`, 139M):** Fine-tune in FP16 on a 20K–50K subset of `akhilaaa3/decision-bench` + `glaive-function-calling-v2` (takes ~30–60 mins on T4) to establish a sub-10ms latency/accuracy baseline.
+2. **Run 2 — `Decision-1-Nano` (`Qwen3-0.6B`) Readout Prototype:** Train with LoRA + non-causal readout head + temperature scaling on 50K–100K mixed decision + xLAM-60k examples (`max_seq_length=2048`).
+3. **Run 3 — `Decision-1-Small` (`Qwen3-1.7B`, 4-bit QLoRA):** Train with `load_in_4bit=True`, `max_seq_length=1024–2048`, `gradient_checkpointing=True`, and post-hoc temperature calibration on a 5K held-out split.
+
