@@ -68,3 +68,61 @@ def compute_loss(
     denom = mask.sum().clamp_min(1.0)
 
     # 1. Optional expectile value + advantage weights
+    adv_weights: torch.Tensor | None = None
+    value_loss = torch.tensor(0.0, device=mask.device)
+    if "values" in outputs and "q_values" in outputs:
+        v_pred = outputs["values"]
+        q_pred = outputs["q_values"]
+        with torch.no_grad():
+            advantage = q_pred - v_pred
+            adv_weights = torch.exp(train_cfg.awr_beta * advantage).clamp(
+                max=train_cfg.awr_max_weight
+            )
+        v_loss = expectile_loss(q_pred.detach() - v_pred, tau=train_cfg.expectile_tau)
+        v_loss = (v_loss * mask).sum() / denom
+
+        # 1-step TD target over shifted window
+        if v_pred.shape[1] > 1:
+            td_target = rewards[:, :-1] + train_cfg.gamma * v_pred[:, 1:].detach()
+            q_loss = ((q_pred[:, :-1] - td_target) ** 2) * mask[:, :-1]
+            q_loss = q_loss.sum() / mask[:, :-1].sum().clamp_min(1.0)
+        else:
+            q_loss = torch.tensor(0.0, device=mask.device)
+        value_loss = v_loss + q_loss
+
+    # 2. Action loss (continuous heteroscedastic or discrete evidential/CE)
+    if is_discrete:
+        if "alpha" in outputs:
+            act_loss = evidential_classification_loss(outputs["alpha"], actions, mask)
+        else:
+            logits = outputs["logits"]
+            ce = F.cross_entropy(logits.view(-1, logits.shape[-1]), actions.view(-1).long(), reduction="none")
+            ce = ce.view_as(mask)
+            act_loss = (ce * mask).sum() / denom
+    else:
+        act_loss = heteroscedastic_nll_loss(
+            outputs["action_mean"],
+            outputs["action_log_std"],
+            actions,
+            mask,
+            weights=adv_weights,
+        )
+
+    # 3. Optional latent predictive dynamics loss
+    dyn_loss = torch.tensor(0.0, device=mask.device)
+    if "next_hidden_pred" in outputs and "hidden" in outputs and outputs["hidden"].shape[1] > 1:
+        pred_next = outputs["next_hidden_pred"][:, :-1, :]
+        target_next = outputs["hidden"][:, 1:, :].detach()
+        pair_mask = mask[:, 1:].unsqueeze(-1)
+        dyn_loss = (((pred_next - target_next) ** 2) * pair_mask).sum() / (
+            pair_mask.sum().clamp_min(1.0) * pred_next.shape[-1]
+        )
+
+    total = act_loss + train_cfg.lambda_value * value_loss + train_cfg.lambda_dyn * dyn_loss
+    metrics = {
+        "loss": float(total.item()),
+        "action_loss": float(act_loss.item()),
+        "value_loss": float(value_loss.item()),
+        "dyn_loss": float(dyn_loss.item()),
+    }
+    return total, metrics
