@@ -61,3 +61,67 @@ Perplexity AI's `pplx-decider` series (`pplx-decider-v1.2`, `pplx-decider-v1.3`,
 2. **Uncertainty-gated escalation to bounded CoT / GRPO reasoning** (for System 2 multi-step decisions).
 3. **Post-hoc and training-time temperature calibration** (for reliable probability outputs).
 
+---
+
+## 4. Decision-Intelligence Capability Taxonomy
+
+A rigorous decision model is not just a chatbot that outputs JSON. It must separate **fundamental (core)** capabilities required in every tier from **specialized (variant)** capabilities introduced at larger budgets.
+
+### Fundamental Capabilities (Required in All Tiers)
+1. **Multi-Option Evaluation:** Scoring $K$ discrete candidates simultaneously in context without order bias.
+2. **Constraint Satisfaction:** Checking hard boolean/numeric/policy rules before ranking options.
+3. **Uncertainty Estimation & Confidence Calibration:** Outputting probabilities $P(y \mid x)$ where predicted confidence matches empirical accuracy (low ECE and NLL).
+4. **Action Selection & Abstention:** Choosing an action, tool, or explicit `ABSTAIN / ESCALATE` when evidence is insufficient.
+5. **Consistency Across Repeated Decisions:** Invariance to benign prompt/option reordering and deterministic repeatability.
+
+### Specialized Capabilities (Scaled in Medium / Advanced Tiers)
+6. **Context-Aware & Risk-Sensitive Tradeoffs:** Expected value, downside risk, and cost-benefit weighting under partial observability.
+7. **Prioritization & Triage:** Jointly ranking competing tasks under resource/time budgets.
+8. **Multi-Step Planning & Strategic Reasoning:** Lookahead state tracking, dependency resolution, and counterfactual evaluation.
+9. **Feedback Adaptation:** Incorporating environment errors, user corrections, or reward signals across turns.
+
+---
+
+## 5. Benchmarking & Evaluation Strategy
+
+Claims of "outperforming frontier models" are invalid unless scoped to **specific decision tasks, controlled latency/cost budgets, and calibrated probability metrics**. Every model must be evaluated along four axes:
+
+| Axis | Primary Benchmarks | Core Metrics | What It Proves |
+| :--- | :--- | :--- | :--- |
+| **1. Typed Decision Quality & Calibration** | Decision Index, DecisionBench, ClaimBench | Chance-corrected Accuracy, **ECE**, **Brier Score**, **NLL** | Raw choice accuracy and whether confidence scores are trustworthy for gating/risk |
+| **2. Planning & Constraint Satisfaction** | PlanBench, TravelPlanner, IFEval | Plan Validity Rate, Hard/Soft Constraint Pass Rate | Whether the model tracks state and obeys rules instead of hallucinating plans |
+| **3. Tool & Agentic Action Selection** | BFCL (single/multi-turn), $\tau$-bench | AST/Execution Accuracy, Policy Compliance, Error Recovery | Reliability in real API and policy-constrained workflows |
+| **4. Operational Efficiency (Pareto)** | Custom harness (vLLM / llama.cpp) | Median Latency (ms), Peak VRAM (GB), Cost per 1M decisions, Accuracy/FLOP | Whether the model wins on decision quality per parameter and per unit compute |
+
+**Statistical Evidence Standard:** Report 95% bootstrap confidence intervals, option-order permutation variance (consistency rate), and Pareto frontier plots (Accuracy vs. Latency and ECE vs. Parameter Count) against baselines (`pplx-decider-flash`, `ModernBERT-large`, `Qwen3-4B`, and frontier API references).
+
+---
+
+## 6. Candidate Pretrained Backbones Shortlist
+
+| Tier | Candidate Backbone | Why Shortlisted | License | Risk / Tradeoff |
+| :--- | :--- | :--- | :--- | :--- |
+| **Ultra-Small (Edge)** | `answerdotai/ModernBERT-base` (139M) & `-large` (395M) | 8,192 context, FlashAttention-2, native bidirectional attention for single-pass scoring | Apache 2.0 | No generative System 2 fallback |
+| **Ultra-Small (Generative)** | `Qwen/Qwen3-0.6B` & `HuggingFaceTB/SmolLM2-360M` / `1.7B` | Apache 2.0; Qwen3-0.6B has 32K context and unified tokenizer with larger tiers | Apache 2.0 | SmolLM2 capped at 8K context |
+| **Small (Core Workhorse)** | `Qwen/Qwen3-1.7B` & `Qwen/Qwen3-4B` | Apache 2.0; Qwen3-4B punches far above its weight in logic/instruction following; dual thinking mode | Apache 2.0 | Needs non-causal readout adaptation + calibration |
+| **Small (Alternative)** | `microsoft/Phi-4-mini-instruct` (~3.8B) | MIT license; 128K context; dense synthetic reasoning capability | MIT | Different tokenizer family from Qwen3 |
+| **Medium / Advanced** | `Qwen/Qwen3-8B` (and `14B` if needed) | Apache 2.0; 128K context; strong STEM/planning reasoning | Apache 2.0 | Higher VRAM (~16 GB BF16 for 8B) |
+
+**Recommendation:** Standardize the entire family on the **Qwen3 tokenizer and architecture** (`0.6B`, `1.7B`, `4B`, `8B`), optionally paired with a `ModernBERT-base/large` ultra-fast encoder router. Sharing one tokenizer and architecture across tiers cuts engineering overhead and enables clean teacher-student logit distillation.
+
+---
+
+## 7. Proposed Training & Experimentation Pipeline
+
+1. **Stage 1 — Data Curation & Decontamination:**
+   - Assemble multi-domain decision triples: `(state, typed_questions, options/rubric, ground_truth, difficulty_tag)`.
+   - Mix Decision Index/Bench public splits, synthetic constraint-satisfaction problems, BFCL/tool-selection traces, and hard negative/irrelevant-option cases. Strictly deduplicate and decontaminate against all eval sets.
+2. **Stage 2 — Architectural Adaptation (System 1 Readout):**
+   - Attach a lightweight linear/MLP decision readout head (`readout.safetensors` style) over marker tokens placed after each question's options.
+   - Enable **non-causal attention** over the state + joint questions so options and questions attend bidirectionally in one forward pass.
+3. **Stage 3 — Supervised Fine-Tuning & Logit Distillation:**
+   - Distill soft probability distributions (KL divergence) from a strong teacher (e.g., 27B–32B teacher or frontier ensemble) alongside cross-entropy on ground-truth choices, preserving uncertainty on ambiguous cases.
+4. **Stage 4 — RL & Calibration (System 2 + Risk):**
+   - For multi-step/planning variants, apply **GRPO with length-calibrated and format-verifiable rewards** (preserving policy entropy and penalizing infinite loops).
+   - Fit **temperature scaling** on a held-out calibration split to minimize ECE and NLL.
+5. **Stage 5 — Checkpoint Souping & Quantization:**
