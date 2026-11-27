@@ -101,3 +101,44 @@ class CalibronModel(nn.Module):
             outputs.update(disc)
         else:
             mean, log_std = self.action_head(h)
+            outputs["action_mean"] = mean
+            outputs["action_log_std"] = log_std
+            outputs["uncertainty"] = log_std.exp().mean(dim=-1)
+
+        if self.value_head is not None:
+            outputs["values"] = self.value_head.forward_v(h)
+            if actions is not None:
+                outputs["q_values"] = self.value_head.forward_q(h, actions)
+
+        if self.dynamics_head is not None and actions is not None:
+            outputs["next_hidden_pred"] = self.dynamics_head(h, actions)
+
+        return outputs
+
+    @torch.no_grad()
+    def predict_action(
+        self,
+        states: torch.Tensor,
+        returns_to_go: torch.Tensor,
+        prev_actions: torch.Tensor,
+        attention_mask: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
+        """Inference helper returning the final-step action and uncertainty estimate."""
+        self.eval()
+        out = self.forward(states, returns_to_go, prev_actions, attention_mask=attention_mask)
+        if self.config.is_discrete:
+            probs = out["probs"][:, -1, :]
+            action = torch.argmax(probs, dim=-1)
+            return {
+                "action": action,
+                "probs": probs,
+                "uncertainty": out["uncertainty"][:, -1],
+            }
+        return {
+            "action": out["action_mean"][:, -1, :],
+            "log_std": out["action_log_std"][:, -1, :],
+            "uncertainty": out["uncertainty"][:, -1],
+        }
+
+    def count_parameters(self) -> int:
+        return sum(p.numel() for p in self.parameters() if p.requires_grad)
