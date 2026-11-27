@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "calibron"
+version = "0.1.0"
+description = "Calibron (calibron-d1): Calibrated Adaptive Decision Engine for lightweight sequential decision-making"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.1.0",
+    "numpy>=1.24.0",
+    "pyyaml>=6.0",
+    "safetensors>=0.4.0",
+    "huggingface_hub>=0.23.0",
+    "gymnasium>=0.29.0",
+    "minari>=0.5.0",
+    "tqdm>=4.66.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4.0",
+    "ruff>=0.4.0",
+]
+mujoco = [
+    "mujoco>=3.0.0",
+    "gymnasium[mujoco]>=0.29.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
