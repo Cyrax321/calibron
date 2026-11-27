@@ -215,3 +215,65 @@ decision-intelligence/
 ├── src/
 │   └── decision_model/
 │       ├── __init__.py
+│       ├── config.py
+│       ├── models/
+│       │   ├── __init__.py
+│       │   ├── cade.py
+│       │   └── baselines.py
+│       ├── layers/
+│       │   ├── __init__.py
+│       │   ├── fusion.py
+│       │   ├── adaptive_block.py
+│       │   └── heads.py
+│       ├── datasets/
+│       │   ├── __init__.py
+│       │   └── minari_loader.py
+│       ├── training/
+│       │   ├── __init__.py
+│       │   ├── losses.py
+│       │   └── trainer.py
+│       ├── evaluation/
+│       │   ├── __init__.py
+│       │   └── metrics.py
+│       ├── inference/
+│       │   ├── __init__.py
+│       │   └── predictor.py
+│       └── utils/
+│           ├── __init__.py
+│           ├── logging.py
+│           └── seed.py
+├── scripts/
+│   ├── prepare_data.py
+│   ├── train.py
+│   ├── evaluate.py
+│   ├── export.py
+│   └── hf_hub.py
+├── tests/
+│   ├── test_model.py
+│   ├── test_dataset.py
+│   ├── test_training.py
+│   └── test_inference.py
+├── experiments/
+│   └── configs/
+└── examples/
+    └── inference_example.py
+```
+
+---
+
+## 11. Hardware and Compute Requirements
+
+- **Model Footprint:** ~1.5M parameters (~6 MB FP32 weights).
+- **Training Memory (T4, 16 GB VRAM):** < 1.5 GB VRAM at batch size 64, context length $K=20$ (leaves > 14 GB headroom).
+- **Estimated Wall-Clock Time on Colab T4:** ~10 to 25 minutes per 50K-step run on `mujoco/hopper/medium-v0`.
+- **CPU Compatibility:** Full unit tests, overfitting smoke tests, and `CartPole-v1` runs execute cleanly on standard multi-core CPU in under 2 minutes.
+
+---
+
+## 12. Staged Implementation Plan
+
+1. **Review Gate (Current):** User reviews and approves these First Deliverables.
+2. **Phase 4 (Implementation):** Build repository scaffold, `CADE-Net` layers/model, baselines (`MLP`, `Transformer`, `DecisionTransformer`), Minari/Gymnasium data pipeline, trainer, evaluator, and Hugging Face export/upload scripts.
+3. **Phase 5 (Verification):** Run `pytest` unit tests, forward/backward shape checks, single-batch overfitting test, and a miniature `CartPole-v1` end-to-end training run.
+4. **Phase 6 (Training & Ablations):** Train all baselines and `CADE-Net` + ablations across 3 seeds on `mujoco/hopper/medium-v0` and `mujoco/halfcheetah/medium-v0` (on T4).
+5. **Phase 7 (Deployment):** Finalize GitHub CI, model card, and Hugging Face Hub upload scripts with actual measured results.
