@@ -172,3 +172,98 @@ class TrajectoryWindowDataset(Dataset):
 
         start_t = max(0, end_t - self.context_len)
         length = end_t - start_t
+        pad_len = self.context_len - length
+
+        state_dim = ep.observations.shape[-1]
+        states = np.zeros((self.context_len, state_dim), dtype=np.float32)
+        states[pad_len:] = ep.observations[start_t:end_t]
+
+        rtg_win = np.zeros((self.context_len, 1), dtype=np.float32)
+        rtg_win[pad_len:, 0] = rtg[start_t:end_t]
+
+        rewards_win = np.zeros((self.context_len,), dtype=np.float32)
+        rewards_win[pad_len:] = ep.rewards[start_t:end_t]
+
+        mask = np.zeros((self.context_len,), dtype=np.float32)
+        mask[pad_len:] = 1.0
+
+        if self.is_discrete:
+            actions = np.zeros((self.context_len,), dtype=np.int64)
+            actions[pad_len:] = ep.actions[start_t:end_t]
+            prev_actions = np.full((self.context_len,), self.action_dim, dtype=np.int64)
+            if length > 1:
+                prev_actions[pad_len + 1 :] = ep.actions[start_t : end_t - 1]
+        else:
+            actions = np.zeros((self.context_len, self.action_dim), dtype=np.float32)
+            actions[pad_len:] = ep.actions[start_t:end_t]
+            prev_actions = np.zeros((self.context_len, self.action_dim), dtype=np.float32)
+            if length > 1:
+                prev_actions[pad_len + 1 :] = ep.actions[start_t : end_t - 1]
+
+        return {
+            "states": torch.from_numpy(states),
+            "returns_to_go": torch.from_numpy(rtg_win),
+            "prev_actions": torch.from_numpy(prev_actions),
+            "actions": torch.from_numpy(actions),
+            "rewards": torch.from_numpy(rewards_win),
+            "attention_mask": torch.from_numpy(mask),
+        }
+
+
+def create_dataloaders(
+    cfg: DatasetConfig,
+    batch_size: int = 64,
+    episodes_override: list[EpisodeData] | None = None,
+    is_discrete_override: bool | None = None,
+) -> tuple[DataLoader, DataLoader, DataLoader, StateScaler, dict[str, Any]]:
+    """Build train/val/test DataLoaders with train-only state normalization."""
+    if episodes_override is not None:
+        episodes = episodes_override
+        is_discrete = bool(is_discrete_override)
+    elif cfg.source == "synthetic":
+        is_discrete = bool(is_discrete_override) if is_discrete_override is not None else True
+        episodes = build_synthetic_episodes(is_discrete=is_discrete, seed=cfg.seed)
+    else:
+        episodes, is_discrete = load_minari_episodes(cfg.dataset_name, download=True)
+
+    train_eps, val_eps, test_eps = split_episodes(
+        episodes,
+        train_ratio=cfg.train_ratio,
+        val_ratio=cfg.val_ratio,
+        seed=cfg.seed,
+    )
+
+    scaler = StateScaler()
+    if cfg.normalize_states:
+        scaler.fit(train_eps)
+
+    state_dim = episodes[0].observations.shape[-1]
+    action_dim = (
+        int(max(ep.actions.max() for ep in episodes) + 1)
+        if is_discrete
+        else episodes[0].actions.shape[-1]
+    )
+
+    train_ds = TrajectoryWindowDataset(
+        train_eps, cfg.context_len, cfg.return_scale, scaler, is_discrete, action_dim
+    )
+    val_ds = TrajectoryWindowDataset(
+        val_eps, cfg.context_len, cfg.return_scale, scaler, is_discrete, action_dim
+    )
+    test_ds = TrajectoryWindowDataset(
+        test_eps, cfg.context_len, cfg.return_scale, scaler, is_discrete, action_dim
+    )
+
+    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=False)
+    val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, drop_last=False)
+    test_loader = DataLoader(test_ds, batch_size=batch_size, shuffle=False, drop_last=False)
+
+    meta = {
+        "state_dim": state_dim,
+        "action_dim": action_dim,
+        "is_discrete": is_discrete,
+        "n_train_windows": len(train_ds),
+        "n_val_windows": len(val_ds),
+        "n_test_windows": len(test_ds),
+    }
+    return train_loader, val_loader, test_loader, scaler, meta
