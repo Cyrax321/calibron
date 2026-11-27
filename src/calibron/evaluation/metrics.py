@@ -97,3 +97,84 @@ def evaluate_model(
 
 @torch.no_grad()
 def evaluate_perturbation_robustness(
+    model: nn.Module,
+    loader: DataLoader,
+    device: torch.device,
+    is_discrete: bool,
+    noise_std: float = 0.1,
+    seed: int = 42,
+) -> dict[str, float]:
+    """Measure prediction degradation and uncertainty shift under state noise."""
+    model.eval()
+    model.to(device)
+    gen = torch.Generator(device="cpu").manual_seed(seed)
+
+    clean_metrics = evaluate_model(model, loader, device, is_discrete)
+    noisy_unc: list[float] = []
+    noisy_errors: list[float] = []
+
+    for batch in loader:
+        noise = torch.randn(batch["states"].shape, generator=gen) * noise_std
+        states = (batch["states"] + noise).to(device)
+        rtg = batch["returns_to_go"].to(device)
+        prev_a = batch["prev_actions"].to(device)
+        actions = batch["actions"].to(device)
+
+        out = model(states, rtg, prev_a)
+        noisy_unc.extend(out["uncertainty"][:, -1].cpu().numpy().tolist())
+        if is_discrete:
+            preds = torch.argmax(out["probs"][:, -1, :], dim=-1)
+            noisy_errors.extend((preds == actions[:, -1]).float().cpu().numpy().tolist())
+        else:
+            mse = ((out["action_mean"][:, -1, :] - actions[:, -1, :]) ** 2).mean(dim=-1)
+            noisy_errors.extend(mse.cpu().numpy().tolist())
+
+    key = "noisy_accuracy" if is_discrete else "noisy_mse"
+    return {
+        **clean_metrics,
+        key: float(np.mean(noisy_errors)) if noisy_errors else 0.0,
+        "noisy_uncertainty": float(np.mean(noisy_unc)) if noisy_unc else 0.0,
+    }
+
+
+@torch.no_grad()
+def measure_inference_latency(
+    model: nn.Module,
+    state_dim: int,
+    action_dim: int,
+    context_len: int,
+    is_discrete: bool,
+    device: torch.device,
+    n_warmup: int = 10,
+    n_iters: int = 50,
+) -> dict[str, Any]:
+    """Benchmark median single-window inference latency in milliseconds."""
+    model.eval()
+    model.to(device)
+
+    states = torch.randn(1, context_len, state_dim, device=device)
+    rtg = torch.ones(1, context_len, 1, device=device)
+    prev_a = (
+        torch.zeros(1, context_len, dtype=torch.long, device=device)
+        if is_discrete
+        else torch.zeros(1, context_len, action_dim, device=device)
+    )
+
+    for _ in range(n_warmup):
+        _ = model(states, rtg, prev_a)
+
+    latencies_ms: list[float] = []
+    for _ in range(n_iters):
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        _ = model(states, rtg, prev_a)
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        latencies_ms.append((time.perf_counter() - t0) * 1000.0)
+
+    return {
+        "median_latency_ms": float(np.median(latencies_ms)),
+        "p95_latency_ms": float(np.percentile(latencies_ms, 95)),
+        "device": device.type,
+    }
