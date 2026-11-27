@@ -67,3 +67,73 @@ We evaluated four established offline decision-making dataset ecosystems against
 | Dataset Ecosystem | Status & Maintenance | Environment Compatibility | Size & Download | Licensing | Verdict |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Minari** (`Farama-Foundation/Minari`) | Actively maintained (official D4RL successor) | Modern `gymnasium` & `mujoco` | ~135 to 210 MB per task (`mujoco/hopper/medium-v0`, `mujoco/halfcheetah/medium-v0`) | MIT / Apache 2.0 (framework) | **Selected (Primary)** |
+| **Legacy D4RL** | Unmaintained | Legacy `gym` + old `mujoco-py` (broken on modern Python/Colab) | ~200 MB per task | Apache 2.0 | Rejected (build/API friction) |
+| **RL Unplugged** | Archived / older TFRecord format | `dm_control` / TFDS | Multi-GB | Apache 2.0 | Rejected (heavy I/O & TF dependency) |
+| **Gymnasium DataCollector (Synthetic/Classic)** | Actively maintained | `gymnasium` (`CartPole-v1`, `LunarLander-v3`) | < 5 MB | MIT | **Selected (CI / CPU Smoke Tests)** |
+
+### Justified Selection
+1. **Primary Benchmark:** **Minari** datasets, specifically `mujoco/hopper/medium-v0` (1,327 episodes, 999,404 steps, ~139.6 MB) and `mujoco/halfcheetah/medium-v0` (1,000 episodes, 1,000,000 steps, ~210.2 MB).
+   - **Why:** Medium-quality offline datasets contain mixed suboptimal and near-optimal trajectories, directly testing whether a model can stitch better behavior and avoid OOD failure rather than blindly cloning an expert. They also install cleanly via `pip install minari` and fit entirely in RAM on Colab T4.
+2. **CPU / CI Verification Dataset:** A deterministic `CartPole-v1` offline dataset generated via `minari.DataCollector` (stored/reproduced via fixed seed) for unit tests, overfitting checks, and CI pipelines without MuJoCo overhead.
+3. **Data Pipeline Standards:** Strict episode-level train/val/test split (no step-level leakage across episodes), per-feature training-split normalization (mean/std saved in scaler state), and pinned dataset version IDs.
+
+---
+
+## 4. Identified Research Gaps
+
+1. **Sequence Token Bloat:** Decision Transformer's $(\hat{R}_t, s_t, a_t)$ interleaving triples sequence length ($3K$), inflating attention FLOPs by $9\times$ and memory by $3\times$-$9\times$.
+2. **Lack of Advantage/Value Grounding in Sequence Models:** Pure return-conditioned behavioral cloning treats all transitions matching a target return equally, failing to upweight locally high-advantage decisions.
+3. **Uniform Compute per Step:** Standard Transformers spend identical FLOPs on trivial steady-state steps and critical high-risk transitions.
+4. **No Native Epistemic Uncertainty:** Deterministic action heads cannot signal when a state is OOD or when the model should defer/fall back.
+
+---
+
+## 5. Proposed Architecture: `CADE-Net` (Calibrated Adaptive Decision Engine)
+
+`CADE-Net` is a compact, causal decision architecture designed to achieve higher decision return and calibrated uncertainty per FLOP than Decision Transformer and Markovian baselines.
+
+### Distinguishing Established vs. Proposed Contributions
+- **Established Components Adopted:**
+  1. Gated Residual Feature Selection (from Temporal Fusion Transformer, Lim et al., 2021).
+  2. Pre-LN Causal Transformer block with SwiGLU MLP and RMSNorm.
+  3. Top-$k$ / threshold Mixture-of-Depths routing (from Raposo et al., 2024).
+  4. Expectile value regression (from IQL, Kostrikov et al., 2022).
+- **Proposed Contributions (To Be Validated via Ablations):**
+  1. **Single-Token State-Return Fusion:** Replaces DT's $3K$ triplet sequence with $K$ fused tokens combining gated state features, return-to-go $\hat{R}_t$, and previous action $a_{t-1}$, cutting attention complexity by $9\times$.
+  2. **Joint Latent-Dynamics + Expectile-Advantage Regularization:** Couples a causal sequence backbone with a next-latent-state predictor and an implicit expectile value head so the representation learns transition dynamics and weights policy updates by advantage.
+  3. **Uncertainty-Aware Heteroscedastic Action Head + Adaptive Depth Routing:** Outputs both action mean/log-std (for continuous control) or Dirichlet evidence (for discrete control) and uses step uncertainty/routing scores to skip heavy Transformer blocks on routine steps.
+
+---
+
+## 6. Architecture & Information-Flow Diagram
+
+```text
+Inputs at step t: state s_t, return-to-go R_hat_t, prev action a_{t-1}
+   │
+   ▼
+[1. Gated State-Return Fusion Encoder]  (Suppresses noisy state dims; fuses s_t, R_hat_t, a_{t-1})
+   │  --> Compact token z_t in R^{d}  (Sequence length = K, NOT 3K)
+   ▼
+[2. Adaptive-Depth Causal Blocks (x L)]
+   │  For each layer l:
+   │    Router r_t = sigmoid(W_r h_t)
+   │    If selected (top-k / r_t > thresh): h_t <- h_t + CausalAttn(RMSNorm(h_t)) + SwiGLU(RMSNorm(.))
+   │    Else (skip path):                   h_t <- h_t  (residual bypass)
+   ▼
+[3. Final Latent Representation h_t in R^{d}]
+   ├──► [Action Head]:   mu_theta(h_t), log_sigma_theta(h_t)  (or Dirichlet evidence alpha_t)
+   ├──► [Dynamics Head]: h_hat_{t+1} = f_dyn(h_t, a_t)        (Latent next-state prediction)
+   └──► [Value Head]:    V_theta(h_t), Q_theta(h_t, a_t)      (Expectile value & advantage weight)
+```
+
+---
+
+## 7. Mathematical Formulation
+
+Let trajectory $\tau = \{(s_t, a_t, r_t)\}_{t=1}^K$ with return-to-go $\hat{R}_t = \sum_{j=t}^K r_j$.
+
+### 7.1 Gated State-Return Fusion
+Given state $s_t \in \mathbb{R}^{d_s}$, previous action $a_{t-1} \in \mathbb{R}^{d_a}$, and $\hat{R}_t \in \mathbb{R}$:
+$$g_t = \sigma(W_g [s_t; \hat{R}_t] + b_g), \quad \tilde{s}_t = g_t \odot \text{LayerNorm}(W_s s_t)$$
+$$z_t = \text{SwiGLU}(\tilde{s}_t + W_R \hat{R}_t + W_a a_{t-1}) + e_t^{\text{pos}}$$
+
