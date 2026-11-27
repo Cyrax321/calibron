@@ -73,3 +73,65 @@ class TrainingConfig:
     lambda_dyn: float = 0.2
     lambda_router: float = 0.01
     early_stopping_patience: int = 10
+    checkpoint_dir: str = "checkpoints"
+    log_dir: str = "runs"
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> TrainingConfig:
+        valid = {f.name for f in cls.__dataclass_fields__.values()}
+        filtered = {k: v for k, v in data.items() if k in valid}
+        return cls(**filtered)
+
+    @classmethod
+    def from_yaml(cls, path: str | Path) -> TrainingConfig:
+        with open(path, "r", encoding="utf-8") as f:
+            return cls.from_dict(yaml.safe_load(f) or {})
+
+
+@dataclass
+class DatasetConfig:
+    """Dataset loading, splitting, and normalization configuration."""
+
+    dataset_name: str = "mujoco/hopper/medium-v0"
+    source: str = "minari"
+    context_len: int = 20
+    return_scale: float = 1000.0
+    train_ratio: float = 0.8
+    val_ratio: float = 0.1
+    test_ratio: float = 0.1
+    normalize_states: bool = True
+    seed: int = 42
+    cache_dir: str = "data/processed"
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> DatasetConfig:
+        valid = {f.name for f in cls.__dataclass_fields__.values()}
+        filtered = {k: v for k, v in data.items() if k in valid}
+        return cls(**filtered)
+
+    @classmethod
+    def from_yaml(cls, path: str | Path) -> DatasetConfig:
+        with open(path, "r", encoding="utf-8") as f:
+            return cls.from_dict(yaml.safe_load(f) or {})
+
+
+@dataclass
+class ExperimentConfig:
+    """Top-level experiment bundle."""
+
+    model: ModelConfig = field(default_factory=ModelConfig)
+    training: TrainingConfig = field(default_factory=TrainingConfig)
+    dataset: DatasetConfig = field(default_factory=DatasetConfig)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "model": self.model.to_dict(),
+            "training": self.training.to_dict(),
+            "dataset": self.dataset.to_dict(),
+        }
