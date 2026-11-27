@@ -13,7 +13,7 @@ from calibron.utils import get_logger
 
 
 MODEL_CARD_TEMPLATE = """---
-license: mit
+license: agpl-3.0
 tags:
   - decision-intelligence
   - offline-rl

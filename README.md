@@ -181,7 +181,7 @@ pytest -v
 
 ## 8. License and Citation
 
-Released under the [MIT License](LICENSE). If you use this codebase or architecture in your research, please cite:
+Released under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE). If you use this codebase or architecture in your research, please cite:
 
 ```bibtex
 @software{calibron2026,
@@ -189,6 +189,6 @@ Released under the [MIT License](LICENSE). If you use this codebase or architect
   author  = {Cyrax321},
   year    = {2026},
   version = {0.1.0},
-  license = {MIT}
+  license = {AGPL-3.0}
 }
 ```
