@@ -1,0 +1,10 @@
+dataset_name: mujoco/hopper/medium-v0
+source: minari
+context_len: 20
+return_scale: 1000.0
+train_ratio: 0.8
+val_ratio: 0.1
+test_ratio: 0.1
+normalize_states: true
+seed: 42
+cache_dir: data/processed
