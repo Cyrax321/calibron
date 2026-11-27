@@ -64,3 +64,70 @@ class LightweightTransformerBaseline(nn.Module):
         else:
             self.act_emb = nn.Linear(config.action_dim, config.d_model)
         self.pos_emb = nn.Embedding(config.context_len, config.d_model)
+
+        self.layers = nn.ModuleList(
+            [
+                nn.ModuleDict(
+                    {
+                        "norm1": RMSNorm(config.d_model),
+                        "attn": CausalSelfAttention(config.d_model, config.n_heads, config.dropout),
+                        "norm2": RMSNorm(config.d_model),
+                        "mlp": SwiGLU(config.d_model, config.d_ff, config.dropout),
+                    }
+                )
+                for _ in range(config.n_layers)
+            ]
+        )
+        self.norm_out = RMSNorm(config.d_model)
+        self.head = nn.Linear(config.d_model, config.action_dim)
+
+    def forward(
+        self,
+        states: torch.Tensor,
+        returns_to_go: torch.Tensor | None = None,
+        prev_actions: torch.Tensor | None = None,
+        actions: torch.Tensor | None = None,
+        attention_mask: torch.Tensor | None = None,
+        timesteps: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
+        bsz, seq_len, _ = states.shape
+        x = self.state_proj(states)
+        if prev_actions is not None:
+            if self.config.is_discrete:
+                x = x + self.act_emb(prev_actions.long().clamp(0, self.config.action_dim))
+            else:
+                x = x + self.act_emb(prev_actions)
+
+        pos = torch.arange(seq_len, device=states.device).unsqueeze(0).expand(bsz, -1)
+        x = x + self.pos_emb(pos)
+
+        for layer in self.layers:
+            x = x + layer["attn"](layer["norm1"](x), attention_mask=attention_mask)
+            x = x + layer["mlp"](layer["norm2"](x))
+
+        h = self.norm_out(x)
+        logits = self.head(h)
+        if self.config.is_discrete:
+            probs = F.softmax(logits, dim=-1)
+            entropy = -(probs * probs.clamp_min(1e-8).log()).sum(dim=-1)
+            return {"logits": logits, "probs": probs, "uncertainty": entropy, "hidden": h}
+        return {
+            "action_mean": logits,
+            "action_log_std": torch.zeros_like(logits) - 1.0,
+            "uncertainty": torch.zeros(states.shape[:2], device=states.device),
+            "hidden": h,
+        }
+
+    def count_parameters(self) -> int:
+        return sum(p.numel() for p in self.parameters() if p.requires_grad)
+
+
+class DecisionTransformerBaseline(nn.Module):
+    """Standard Decision Transformer with interleaved (R_hat, s, a) tokens (length 3K)."""
+
+    def __init__(self, config: ModelConfig) -> None:
+        super().__init__()
+        self.config = config
+        self.embed_return = nn.Linear(1, config.d_model)
+        self.embed_state = nn.Linear(config.state_dim, config.d_model)
+        if config.is_discrete:
