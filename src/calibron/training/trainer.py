@@ -90,3 +90,79 @@ class Trainer:
     def validate(self, val_loader: DataLoader) -> dict[str, float]:
         self.model.eval()
         totals: dict[str, float] = {"loss": 0.0, "action_loss": 0.0, "value_loss": 0.0, "dyn_loss": 0.0}
+        n_batches = 0
+        for batch in val_loader:
+            batch = self._move_batch(batch)
+            outputs = self.model(
+                states=batch["states"],
+                returns_to_go=batch["returns_to_go"],
+                prev_actions=batch["prev_actions"],
+                actions=batch["actions"],
+                attention_mask=batch["attention_mask"],
+            )
+            _, metrics = compute_loss(
+                outputs, batch, self.train_cfg, is_discrete=self.model_cfg.is_discrete
+            )
+            for k, v in metrics.items():
+                totals[k] += v
+            n_batches += 1
+        if n_batches == 0:
+            return totals
+        return {f"val_{k}": v / n_batches for k, v in totals.items()}
+
+    def save_checkpoint(self, path: str | Path) -> Path:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "step": self.step,
+            "best_val_loss": self.best_val_loss,
+            "model_state_dict": self.model.state_dict(),
+            "optimizer_state_dict": self.optimizer.state_dict(),
+            "scheduler_state_dict": self.scheduler.state_dict(),
+            "model_config": self.model_cfg.to_dict(),
+            "training_config": self.train_cfg.to_dict(),
+            "scaler_state": self.scaler_state,
+        }
+        torch.save(payload, path)
+        return path
+
+    def load_checkpoint(self, path: str | Path) -> None:
+        payload = torch.load(path, map_location=self.device, weights_only=False)
+        self.model.load_state_dict(payload["model_state_dict"])
+        self.optimizer.load_state_dict(payload["optimizer_state_dict"])
+        self.scheduler.load_state_dict(payload["scheduler_state_dict"])
+        self.step = int(payload.get("step", 0))
+        self.best_val_loss = float(payload.get("best_val_loss", float("inf")))
+
+    def fit(self, train_loader: DataLoader, val_loader: DataLoader) -> dict[str, float]:
+        ckpt_dir = Path(self.train_cfg.checkpoint_dir)
+        ckpt_dir.mkdir(parents=True, exist_ok=True)
+        last_val: dict[str, float] = {}
+
+        while self.step < self.train_cfg.max_steps:
+            for batch in train_loader:
+                train_metrics = self.train_step(batch)
+
+                if self.step % self.train_cfg.eval_every == 0 or self.step == self.train_cfg.max_steps:
+                    last_val = self.validate(val_loader)
+                    self.tracker.log(self.step, {**train_metrics, **last_val})
+                    val_loss = last_val.get("val_loss", float("inf"))
+                    if val_loss < self.best_val_loss:
+                        self.best_val_loss = val_loss
+                        self.patience_counter = 0
+                        self.save_checkpoint(ckpt_dir / "best_model.pt")
+                    else:
+                        self.patience_counter += 1
+
+                    if self.patience_counter >= self.train_cfg.early_stopping_patience:
+                        self.logger.info(f"Early stopping triggered at step {self.step}")
+                        return last_val
+
+                if self.step % self.train_cfg.save_every == 0:
+                    self.save_checkpoint(ckpt_dir / f"step_{self.step}.pt")
+
+                if self.step >= self.train_cfg.max_steps:
+                    break
+
+        self.save_checkpoint(ckpt_dir / "last_model.pt")
+        return last_val
