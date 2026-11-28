@@ -1,0 +1,162 @@
+"""Generate publication-quality research figures from Hugging Face / local evaluation logs."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import numpy as np
+
+
+def _style_ax(ax: plt.Axes) -> None:
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    ax.grid(True, linestyle="--", alpha=0.35, linewidth=0.7)
+
+
+def plot_training_curves(runs_dir: Path, out_dir: Path) -> None:
+    models = [
+        ("calibron_seed42_metrics.jsonl", "calibron-d1-small", "#1f77b4", "-"),
+        ("decision_transformer_seed42_metrics.jsonl", "Decision Transformer", "#d62728", "--"),
+        ("transformer_seed42_metrics.jsonl", "Lightweight Transformer", "#2ca02c", "-."),
+        ("mlp_seed42_metrics.jsonl", "MLP Baseline", "#7f7f7f", ":"),
+    ]
+    fig, axes = plt.subplots(1, 2, figsize=(11.5, 4.2), dpi=300)
+
+    for fname, label, color, ls in models:
+        fpath = runs_dir / fname
+        if not fpath.exists():
+            continue
+        rows = [json.loads(line) for line in fpath.read_text(encoding="utf-8").splitlines() if line.strip()]
+        steps = [r["step"] / 1000.0 for r in rows]
+        val_loss = [r["val_loss"] for r in rows]
+        act_loss = [r.get("val_action_loss", r["action_loss"]) for r in rows]
+        axes[0].plot(steps, val_loss, label=label, color=color, linestyle=ls, linewidth=2.0)
+        axes[1].plot(steps, act_loss, label=label, color=color, linestyle=ls, linewidth=2.0)
+
+    axes[0].set_title("Validation Total Loss vs. Training Steps", fontsize=11, fontweight="bold")
+    axes[0].set_xlabel("Training Steps (thousands)")
+    axes[0].set_ylabel("Validation Loss")
+    _style_ax(axes[0])
+    axes[0].legend(frameon=False, fontsize=8.5)
+
+    axes[1].set_title("Validation Action Loss (NLL) vs. Training Steps", fontsize=11, fontweight="bold")
+    axes[1].set_xlabel("Training Steps (thousands)")
+    axes[1].set_ylabel("Validation Action NLL")
+    _style_ax(axes[1])
+    axes[1].legend(frameon=False, fontsize=8.5)
+
+    fig.tight_layout()
+    fig.savefig(out_dir / "training_curves.png", bbox_inches="tight")
+    plt.close(fig)
+
+
+def plot_pareto_return(comp: dict, out_dir: Path) -> None:
+    entries = [
+        ("calibron_nano", "calibron-d1-nano", "#17becf", "D", (8, -14)),
+        ("calibron", "calibron-d1-small", "#1f77b4", "o", (-15, -18)),
+        ("decision_transformer", "Decision Transformer", "#d62728", "s", (-45, -18)),
+        ("transformer", "Transformer", "#2ca02c", "^", (8, -6)),
+        ("mlp", "MLP", "#7f7f7f", "v", (8, 4)),
+    ]
+    fig, ax = plt.subplots(figsize=(7.0, 4.4), dpi=300)
+
+    for key, label, color, marker, offset in entries:
+        if key not in comp:
+            continue
+        d = comp[key]
+        ax.errorbar(
+            d["params"],
+            d["rollout_mean_return"],
+            yerr=d["rollout_std_return"],
+            fmt=marker,
+            color=color,
+            markersize=8,
+            capsize=4,
+            elinewidth=1.5,
+            label=label,
+            zorder=4,
+        )
+        ax.annotate(
+            f"{label}\n({d['rollout_mean_return']:.0f})",
+            xy=(d["params"], d["rollout_mean_return"]),
+            xytext=offset,
+            textcoords="offset points",
+            fontsize=8,
+            color=color,
+            fontweight="bold",
+        )
+
+    ax.set_xscale("log")
+    ax.set_xlim(4e4, 5e6)
+    ax.set_ylim(1000, 3950)
+    ax.set_title("Hopper-v5 Rollout Return vs. Parameter Count (10 Episodes)", fontsize=11, fontweight="bold")
+    ax.set_xlabel("Trainable Parameters (log scale)")
+    ax.set_ylabel("Mean Episode Return")
+    _style_ax(ax)
+    fig.tight_layout()
+    fig.savefig(out_dir / "pareto_return_vs_params.png", bbox_inches="tight")
+    plt.close(fig)
+
+
+def plot_calibration_and_robustness(comp: dict, out_dir: Path) -> None:
+    order = [
+        ("calibron", "calibron-small", "#1f77b4"),
+        ("calibron_nano", "calibron-nano", "#17becf"),
+        ("decision_transformer", "DT", "#d62728"),
+        ("transformer", "Transformer", "#2ca02c"),
+        ("mlp", "MLP", "#7f7f7f"),
+    ]
+    labels = [lbl for k, lbl, _ in order if k in comp]
+    colors = [c for k, _, c in order if k in comp]
+    nlls = [comp[k]["nll"] for k, _, _ in order if k in comp]
+    clean_mse = [comp[k]["mse"] for k, _, _ in order if k in comp]
+    noisy_mse = [comp[k]["noisy_mse"] for k, _, _ in order if k in comp]
+
+    fig, axes = plt.subplots(1, 2, figsize=(11.5, 4.2), dpi=300)
+    x = np.arange(len(labels))
+
+    bars = axes[0].bar(x, nlls, color=colors, width=0.55)
+    axes[0].axhline(0.0, color="black", linewidth=0.8)
+    axes[0].set_xticks(x)
+    axes[0].set_xticklabels(labels, fontsize=8.5)
+    axes[0].set_title("Probabilistic Calibration: Gaussian NLL (Lower = Better)", fontsize=10.5, fontweight="bold")
+    axes[0].set_ylabel("Test NLL")
+    _style_ax(axes[0])
+    for bar, val in zip(bars, nlls):
+        axes[0].text(bar.get_x() + bar.get_width() / 2, val - 0.06, f"{val:.3f}", ha="center", va="top", color="white", fontsize=8, fontweight="bold")
+
+    w = 0.35
+    axes[1].bar(x - w / 2, clean_mse, width=w, label="Clean State", color="#4c72b0")
+    axes[1].bar(x + w / 2, noisy_mse, width=w, label="Gaussian Noise (sigma=0.1)", color="#dd8452")
+    axes[1].set_xticks(x)
+    axes[1].set_xticklabels(labels, fontsize=8.5)
+    axes[1].set_title("Perturbation Robustness: Clean vs. Noisy MSE", fontsize=10.5, fontweight="bold")
+    axes[1].set_ylabel("Action MSE (Lower = Better)")
+    _style_ax(axes[1])
+    axes[1].legend(frameon=False, fontsize=8.5)
+
+    fig.tight_layout()
+    fig.savefig(out_dir / "calibration_and_robustness.png", bbox_inches="tight")
+    plt.close(fig)
+
+
+def main() -> None:
+    runs_dir = Path("runs")
+    out_dir = Path("docs/figures")
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    comp = json.loads((runs_dir / "benchmark_comparison.json").read_text(encoding="utf-8"))
+    nano_path = runs_dir / "eval_calibron_nano.json"
+    if nano_path.exists():
+        comp["calibron_nano"] = json.loads(nano_path.read_text(encoding="utf-8"))
+
+    plot_training_curves(runs_dir, out_dir)
+    plot_pareto_return(comp, out_dir)
+    plot_calibration_and_robustness(comp, out_dir)
+    print("Generated figures in", out_dir)
+
+
+if __name__ == "__main__":
+    main()

@@ -153,6 +153,14 @@ Key empirical observations (single seed, `seed=42`):
 - **`calibron-d1-nano`** uses **5.1x fewer parameters** (`348,682`) than Decision Transformer (`1,779,459`) while retaining `96.9%` of its rollout return (`3462.99` vs. `3570.09`) and outperforming `mlp` (`1439.06`) by `2.41x`.
 - **Reproducibility Artifacts:** Full training curves (`runs/*_metrics.jsonl`), evaluation JSONs, `dataset_meta.json`, and baseline `.pt` checkpoints are archived in [Cyrax321/calibron-d1-small](https://huggingface.co/Cyrax321/calibron-d1-small).
 
+### Empirical Figures (`mujoco/hopper/medium-v0`)
+
+![Training Curves](docs/figures/training_curves.png)
+![Pareto Return vs Parameters](docs/figures/pareto_return_vs_params.png)
+![Calibration and Robustness](docs/figures/calibration_and_robustness.png)
+
+Reproduce these figures from `runs/` via `python scripts/generate_figures.py`.
+
 ### Verification Status & Hardware Profile
 
 - **Unit & Integration Tests:** All 15 tests in [tests/](tests/) pass on CPU (`pytest -v`), covering episode splitting, leakage-free scaling, forward/backward passes across continuous and discrete action spaces, single-batch overfitting, checkpoint resume, `safetensors` export, closed-loop Gymnasium rollouts, and latency measurement.
