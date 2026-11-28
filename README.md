@@ -56,12 +56,12 @@ $$\mathcal{L}_{\text{total}} = \mathcal{L}_{\text{act}} + \lambda_V (\mathcal{L}
 
 ## Model Family Specification
 
-| Identifier | Parameter Budget | Configuration | Status | Intended Scope |
+| Identifier | Parameter Budget | Configuration | Status | Hugging Face |
 | :--- | :--- | :--- | :--- | :--- |
-| `calibron-d1-nano` | ~0.3M to 0.6M | `d_model=96, n_layers=2` | Reserved | Edge and CPU-only inference |
-| `calibron-d1-small` | ~1.5M to 2.3M | `d_model=192, n_layers=4, n_heads=4` | Active | Single-GPU (Colab T4 16 GB) research baseline |
-| `calibron-d1-core` | ~6M to 10M | `d_model=384, n_layers=6, n_heads=6` | Reserved | Multi-step planning and complex control |
-| `calibron-d1-pro` | 20M+ | Scaled adaptive backbone | Reserved | High-stakes and multi-domain decisioning |
+| `calibron-d1-nano` | `348,682` | `d_model=96, n_layers=2, n_heads=4` | Released | [Cyrax321/calibron-d1-nano](https://huggingface.co/Cyrax321/calibron-d1-nano) |
+| `calibron-d1-small` | `2,265,228` | `d_model=192, n_layers=4, n_heads=4` | Released | [Cyrax321/calibron-d1-small](https://huggingface.co/Cyrax321/calibron-d1-small) |
+| `calibron-d1-core` | ~6M to 10M | `d_model=384, n_layers=6, n_heads=6` | Reserved | Planned |
+| `calibron-d1-pro` | 20M+ | Scaled adaptive backbone | Reserved | Planned |
 
 ---
 
@@ -136,11 +136,27 @@ pytest -v
 
 ---
 
-## Verification Status & Hardware Profile
+## Benchmark Results (`mujoco/hopper/medium-v0`, `Hopper-v5`)
 
-- **Unit & Integration Tests:** All 14 tests in [tests/](tests/) pass on CPU (`pytest -v`), covering episode splitting, leakage-free scaling, forward/backward passes across continuous and discrete action spaces, single-batch overfitting, checkpoint resume, `safetensors` export, and latency measurement.
-- **T4 GPU Compatibility:** Configured for `FP16` mixed precision (`amp`) on NVIDIA T4 (16 GB VRAM) with < 1.5 GB peak training memory at `batch_size=64, context_len=20`.
-- **Empirical Status:** Full multi-seed `mujoco/hopper/medium-v0` and `mujoco/halfcheetah/medium-v0` benchmark tables are pending Colab T4 execution; no simulated or extrapolated MuJoCo results are reported here.
+All five models were trained from scratch on identical episode-boundary splits (`802,038` train / `97,999` validation / `99,367` test windows, `seed=42`) on an NVIDIA T4 GPU and evaluated over 10 closed-loop `Hopper-v5` episodes (`target_return=3600.0`).
+
+| Model | Params | Rollout Return (10 eps) | Mean Ep Length | NLL | Clean MSE | Noisy MSE ($\sigma=0.1$) | Latency (ms) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **`calibron-d1-small`** | `2,265,228` | **`3574.14 ± 14.35`** | **`1000.0`** | **`-1.2817`** | `0.0575` | **`0.0773`** | `4.83` |
+| **`calibron-d1-nano`** | **`348,682`** | `3462.99 ± 289.96` | `948.8` | `-1.2153` | `0.0659` | `0.0844` | `2.85` |
+| `decision_transformer` | `1,779,459` | `3570.09 ± 28.32` | `1000.0` | `-0.8458` | `0.0417` | `0.0915` | `2.68` |
+| `transformer` | `1,778,691` | `3574.05 ± 23.96` | `1000.0` | `-0.8448` | `0.0420` | `0.0797` | `2.62` |
+| `mlp` | `69,635` | `1439.06 ± 60.89` | `373.1` | `-0.7938` | `0.0558` | `0.0882` | `0.24` |
+
+Key empirical observations (single seed, `seed=42`):
+- **`calibron-d1-small`** achieves the highest mean rollout return (`3574.14`) with the lowest episode-to-episode standard deviation (`14.35`), the lowest negative log-likelihood (`-1.2817`), and the lowest action MSE under $\sigma=0.1$ Gaussian state perturbations (`0.0773`).
+- **`calibron-d1-nano`** uses **5.1x fewer parameters** (`348,682`) than Decision Transformer (`1,779,459`) while retaining `96.9%` of its rollout return (`3462.99` vs. `3570.09`) and outperforming `mlp` (`1439.06`) by `2.41x`.
+- **Reproducibility Artifacts:** Full training curves (`runs/*_metrics.jsonl`), evaluation JSONs, `dataset_meta.json`, and baseline `.pt` checkpoints are archived in [Cyrax321/calibron-d1-small](https://huggingface.co/Cyrax321/calibron-d1-small).
+
+### Verification Status & Hardware Profile
+
+- **Unit & Integration Tests:** All 15 tests in [tests/](tests/) pass on CPU (`pytest -v`), covering episode splitting, leakage-free scaling, forward/backward passes across continuous and discrete action spaces, single-batch overfitting, checkpoint resume, `safetensors` export, closed-loop Gymnasium rollouts, and latency measurement.
+- **Colab Reproduction:** Open the ready-to-run training notebook directly in [Google Colab](https://colab.research.google.com/github/Cyrax321/calibron/blob/main/notebooks/calibron_d1_t4_train_and_publish.ipynb).
 
 ---
 
