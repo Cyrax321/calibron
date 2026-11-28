@@ -254,9 +254,10 @@ def create_dataloaders(
         test_eps, cfg.context_len, cfg.return_scale, scaler, is_discrete, action_dim
     )
 
-    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=False)
-    val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, drop_last=False)
-    test_loader = DataLoader(test_ds, batch_size=batch_size, shuffle=False, drop_last=False)
+    pin = torch.cuda.is_available()
+    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=False, pin_memory=pin)
+    val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, drop_last=False, pin_memory=pin)
+    test_loader = DataLoader(test_ds, batch_size=batch_size, shuffle=False, drop_last=False, pin_memory=pin)
 
     meta = {
         "state_dim": state_dim,

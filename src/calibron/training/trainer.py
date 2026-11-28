@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import math
+import time
 from pathlib import Path
 from typing import Any
 
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
+from tqdm.auto import tqdm
 
 from calibron.config import ModelConfig, TrainingConfig
 from calibron.training.losses import compute_loss
@@ -80,9 +82,11 @@ class Trainer:
         self.grad_scaler.scale(loss).backward()
         self.grad_scaler.unscale_(self.optimizer)
         torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.train_cfg.grad_clip)
+        prev_scale = self.grad_scaler.get_scale()
         self.grad_scaler.step(self.optimizer)
         self.grad_scaler.update()
-        self.scheduler.step()
+        if self.grad_scaler.get_scale() >= prev_scale:
+            self.scheduler.step()
         self.step += 1
         return metrics
 
@@ -91,6 +95,7 @@ class Trainer:
         self.model.eval()
         totals: dict[str, float] = {"loss": 0.0, "action_loss": 0.0, "value_loss": 0.0, "dyn_loss": 0.0}
         n_batches = 0
+        max_b = self.train_cfg.max_val_batches
         for batch in val_loader:
             batch = self._move_batch(batch)
             outputs = self.model(
@@ -106,6 +111,8 @@ class Trainer:
             for k, v in metrics.items():
                 totals[k] += v
             n_batches += 1
+            if max_b > 0 and n_batches >= max_b:
+                break
         if n_batches == 0:
             return totals
         return {f"val_{k}": v / n_batches for k, v in totals.items()}
@@ -138,31 +145,60 @@ class Trainer:
         ckpt_dir = Path(self.train_cfg.checkpoint_dir)
         ckpt_dir.mkdir(parents=True, exist_ok=True)
         last_val: dict[str, float] = {}
+        t_start = time.perf_counter()
 
-        while self.step < self.train_cfg.max_steps:
-            for batch in train_loader:
-                train_metrics = self.train_step(batch)
+        pbar = tqdm(
+            total=self.train_cfg.max_steps,
+            initial=self.step,
+            desc=f"train:{self.model_cfg.model_type}",
+            dynamic_ncols=True,
+        )
 
-                if self.step % self.train_cfg.eval_every == 0 or self.step == self.train_cfg.max_steps:
-                    last_val = self.validate(val_loader)
-                    self.tracker.log(self.step, {**train_metrics, **last_val})
-                    val_loss = last_val.get("val_loss", float("inf"))
-                    if val_loss < self.best_val_loss:
-                        self.best_val_loss = val_loss
-                        self.patience_counter = 0
-                        self.save_checkpoint(ckpt_dir / "best_model.pt")
-                    else:
-                        self.patience_counter += 1
+        try:
+            while self.step < self.train_cfg.max_steps:
+                for batch in train_loader:
+                    train_metrics = self.train_step(batch)
+                    pbar.update(1)
 
-                    if self.patience_counter >= self.train_cfg.early_stopping_patience:
-                        self.logger.info(f"Early stopping triggered at step {self.step}")
-                        return last_val
+                    if self.step % self.train_cfg.log_every == 0 or self.step == 1:
+                        elapsed = max(time.perf_counter() - t_start, 1e-6)
+                        sps = self.step / elapsed
+                        eta_min = (self.train_cfg.max_steps - self.step) / max(sps, 1e-6) / 60.0
+                        pbar.set_postfix(
+                            loss=f"{train_metrics['loss']:.4f}",
+                            act=f"{train_metrics['action_loss']:.4f}",
+                            best_val=f"{self.best_val_loss:.4f}",
+                            eta=f"{eta_min:.1f}m",
+                        )
 
-                if self.step % self.train_cfg.save_every == 0:
-                    self.save_checkpoint(ckpt_dir / f"step_{self.step}.pt")
+                    if self.step % self.train_cfg.eval_every == 0 or self.step == self.train_cfg.max_steps:
+                        last_val = self.validate(val_loader)
+                        self.tracker.log(self.step, {**train_metrics, **last_val})
+                        val_loss = last_val.get("val_loss", float("inf"))
+                        if val_loss < self.best_val_loss:
+                            self.best_val_loss = val_loss
+                            self.patience_counter = 0
+                            self.save_checkpoint(ckpt_dir / "best_model.pt")
+                        else:
+                            self.patience_counter += 1
 
-                if self.step >= self.train_cfg.max_steps:
-                    break
+                        self.logger.info(
+                            f"[{self.model_cfg.model_type}] step={self.step}/{self.train_cfg.max_steps} "
+                            f"train_loss={train_metrics['loss']:.4f} act_loss={train_metrics['action_loss']:.4f} "
+                            f"val_loss={val_loss:.4f} best_val={self.best_val_loss:.4f}"
+                        )
+
+                        if self.patience_counter >= self.train_cfg.early_stopping_patience:
+                            self.logger.info(f"Early stopping triggered at step {self.step}")
+                            return last_val
+
+                    if self.step % self.train_cfg.save_every == 0:
+                        self.save_checkpoint(ckpt_dir / f"step_{self.step}.pt")
+
+                    if self.step >= self.train_cfg.max_steps:
+                        break
+        finally:
+            pbar.close()
 
         self.save_checkpoint(ckpt_dir / "last_model.pt")
         return last_val

@@ -56,9 +56,11 @@ class TrainingConfig:
     """Optimization and training loop configuration."""
 
     seed: int = 42
-    batch_size: int = 64
+    batch_size: int = 128
     max_steps: int = 50000
     eval_every: int = 1000
+    log_every: int = 250
+    max_val_batches: int = 150
     save_every: int = 5000
     learning_rate: float = 3e-4
     weight_decay: float = 1e-4
@@ -67,12 +69,12 @@ class TrainingConfig:
     mixed_precision: bool = True
     gamma: float = 0.99
     expectile_tau: float = 0.7
-    awr_beta: float = 3.0
-    awr_max_weight: float = 100.0
-    lambda_value: float = 0.5
-    lambda_dyn: float = 0.2
+    awr_beta: float = 1.0
+    awr_max_weight: float = 10.0
+    lambda_value: float = 0.05
+    lambda_dyn: float = 0.1
     lambda_router: float = 0.01
-    early_stopping_patience: int = 10
+    early_stopping_patience: int = 25
     checkpoint_dir: str = "checkpoints"
     log_dir: str = "runs"
 

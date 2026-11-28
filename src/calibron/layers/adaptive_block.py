@@ -111,8 +111,10 @@ class AdaptiveDepthCausalBlock(nn.Module):
         router_probs = torch.sigmoid(router_logits)
 
         k = max(1, min(seq_len, math.ceil(self.capacity_ratio * seq_len)))
-        # Top-k indices sorted in temporal order to preserve causal attention alignment
-        _, topk_idx = torch.topk(router_probs, k=k, dim=-1, sorted=False)
+        # Always pin the final decision token (seq_len - 1) so current-step context is never skipped
+        scores = router_probs.clone()
+        scores[:, -1] = 2.0
+        _, topk_idx = torch.topk(scores, k=k, dim=-1, sorted=False)
         topk_idx, _ = torch.sort(topk_idx, dim=-1)
 
         gather_idx = topk_idx.unsqueeze(-1).expand(-1, -1, d_model)

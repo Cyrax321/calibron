@@ -75,16 +75,18 @@ def compute_loss(
         q_pred = outputs["q_values"]
         with torch.no_grad():
             advantage = q_pred - v_pred
-            adv_weights = torch.exp(train_cfg.awr_beta * advantage).clamp(
+            adv_std = advantage.std().clamp_min(1e-6)
+            adv_norm = (advantage - advantage.mean()) / adv_std
+            adv_weights = torch.exp(train_cfg.awr_beta * adv_norm).clamp(
                 max=train_cfg.awr_max_weight
             )
         v_loss = expectile_loss(q_pred.detach() - v_pred, tau=train_cfg.expectile_tau)
         v_loss = (v_loss * mask).sum() / denom
 
-        # 1-step TD target over shifted window
+        # 1-step TD target over shifted window using SmoothL1 for stability on large returns
         if v_pred.shape[1] > 1:
             td_target = rewards[:, :-1] + train_cfg.gamma * v_pred[:, 1:].detach()
-            q_loss = ((q_pred[:, :-1] - td_target) ** 2) * mask[:, :-1]
+            q_loss = F.smooth_l1_loss(q_pred[:, :-1], td_target, reduction="none") * mask[:, :-1]
             q_loss = q_loss.sum() / mask[:, :-1].sum().clamp_min(1.0)
         else:
             q_loss = torch.tensor(0.0, device=mask.device)
