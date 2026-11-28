@@ -54,15 +54,17 @@ def plot_training_curves(runs_dir: Path, out_dir: Path) -> None:
 
 def plot_pareto_return(comp: dict, out_dir: Path) -> None:
     entries = [
-        ("calibron_nano", "calibron-d1-nano", "#17becf", "D", (8, -14)),
-        ("calibron", "calibron-d1-small", "#1f77b4", "o", (-15, -18)),
-        ("decision_transformer", "Decision Transformer", "#d62728", "s", (-45, -18)),
-        ("transformer", "Transformer", "#2ca02c", "^", (8, -6)),
-        ("mlp", "MLP", "#7f7f7f", "v", (8, 4)),
+        ("calibron_nano", "calibron-d1-nano (349K)", "#17becf", "D"),
+        ("calibron", "calibron-d1-small (2.27M)", "#1f77b4", "o"),
+        ("decision_transformer", "Decision Transformer (1.78M)", "#d62728", "s"),
+        ("transformer", "Transformer (1.78M)", "#2ca02c", "^"),
+        ("mlp", "MLP (70K)", "#7f7f7f", "v"),
     ]
-    fig, ax = plt.subplots(figsize=(7.0, 4.4), dpi=300)
+    fig, axes = plt.subplots(1, 2, figsize=(12.2, 4.5), dpi=300)
 
-    for key, label, color, marker, offset in entries:
+    # Left panel: Pareto frontier (log params vs return) with clean legend (no overlapping labels)
+    ax = axes[0]
+    for key, label, color, marker in entries:
         if key not in comp:
             continue
         d = comp[key]
@@ -72,29 +74,50 @@ def plot_pareto_return(comp: dict, out_dir: Path) -> None:
             yerr=d["rollout_std_return"],
             fmt=marker,
             color=color,
-            markersize=8,
+            markersize=8.5,
             capsize=4,
             elinewidth=1.5,
             label=label,
             zorder=4,
         )
-        ax.annotate(
-            f"{label}\n({d['rollout_mean_return']:.0f})",
-            xy=(d["params"], d["rollout_mean_return"]),
-            xytext=offset,
-            textcoords="offset points",
-            fontsize=8,
-            color=color,
-            fontweight="bold",
-        )
 
     ax.set_xscale("log")
-    ax.set_xlim(4e4, 5e6)
-    ax.set_ylim(1000, 3950)
-    ax.set_title("Hopper-v5 Rollout Return vs. Parameter Count (10 Episodes)", fontsize=11, fontweight="bold")
+    ax.set_xlim(4e4, 4.5e6)
+    ax.set_ylim(1000, 3900)
+    ax.set_title("Pareto Frontier: Return vs. Parameter Count", fontsize=11, fontweight="bold")
     ax.set_xlabel("Trainable Parameters (log scale)")
-    ax.set_ylabel("Mean Episode Return")
+    ax.set_ylabel("Mean Episode Return (10 eps)")
     _style_ax(ax)
+    ax.legend(loc="lower right", frameon=True, facecolor="white", framealpha=0.9, fontsize=8.5)
+
+    # Right panel: Horizontal bar chart with exact Mean +- Std values (zero overlap)
+    ax2 = axes[1]
+    bar_order = [
+        ("calibron", "calibron-d1-small", "#1f77b4"),
+        ("transformer", "Transformer", "#2ca02c"),
+        ("decision_transformer", "Decision Transformer", "#d62728"),
+        ("calibron_nano", "calibron-d1-nano", "#17becf"),
+        ("mlp", "MLP", "#7f7f7f"),
+    ]
+    present = [(k, lbl, c) for k, lbl, c in bar_order if k in comp]
+    y_pos = np.arange(len(present))
+    means = [comp[k]["rollout_mean_return"] for k, _, _ in present]
+    stds = [comp[k]["rollout_std_return"] for k, _, _ in present]
+    colors = [c for _, _, c in present]
+    names = [lbl for _, lbl, _ in present]
+
+    ax2.barh(y_pos, means, xerr=stds, color=colors, height=0.55, capsize=4, error_kw={"elinewidth": 1.3})
+    ax2.set_yticks(y_pos)
+    ax2.set_yticklabels(names, fontsize=9)
+    ax2.invert_yaxis()
+    ax2.set_xlim(0, 4450)
+    ax2.set_title("Hopper-v5 Closed-Loop Rollout Return (Mean ± Std)", fontsize=11, fontweight="bold")
+    ax2.set_xlabel("Episode Return")
+    _style_ax(ax2)
+
+    for i, (m, s) in enumerate(zip(means, stds)):
+        ax2.text(m + s + 60, i, f"{m:.1f} ± {s:.1f}", va="center", ha="left", fontsize=8.5, fontweight="bold")
+
     fig.tight_layout()
     fig.savefig(out_dir / "pareto_return_vs_params.png", bbox_inches="tight")
     plt.close(fig)
