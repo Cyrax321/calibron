@@ -71,12 +71,61 @@ $$\mathcal{L}_{\text{total}} = \mathcal{L}_{\text{act}} + \lambda_V (\mathcal{L}
 git clone https://github.com/Cyrax321/calibron.git
 cd calibron
 python -m venv .venv
-source .venv/bin/activate
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
 
 # Optional: MuJoCo runtime for Minari continuous-control benchmarks
 pip install -e ".[mujoco]"
 ```
+
+Works on any machine with Python 3.10+: CPU is enough for inference and
+closed-loop rollouts; a GPU (Colab T4 included) only speeds training up.
+
+### Run the published model in 2 minutes
+
+```bash
+pip install -e .                  # provides DecisionPredictor
+pip install gymnasium mujoco      # only needed for closed-loop Hopper below
+```
+
+```python
+import numpy as np
+from huggingface_hub import snapshot_download
+from calibron.inference import DecisionPredictor
+
+model_dir = snapshot_download("Cyrax321/calibron-d1-small")
+predictor = DecisionPredictor.from_pretrained(model_dir)
+
+states = np.zeros((10, 11), dtype=np.float32)
+returns_to_go = np.full((10, 1), 3.6, dtype=np.float32)  # target 3600 / return_scale 1000
+result = predictor.predict(states=states, returns_to_go=returns_to_go)
+print(result)  # {'action': [...], 'uncertainty': ...}
+```
+
+**Closed-loop rollouts — use the authors' protocol, not bare `predict()`:**
+`DecisionPredictor.predict()` without previous actions feeds zeros for
+`a_{t-1}`, which the model never saw in training and collapses returns
+(~920 vs ~3570). For rollouts, always thread the real previous-action
+history and clip actions to the env bounds — exactly what
+`calibron.evaluation.evaluate_rollout` does:
+
+```python
+from calibron.evaluation import evaluate_rollout
+
+res = evaluate_rollout(
+    predictor.model, env_id="Hopper-v5", state_dim=11, action_dim=3,
+    context_len=20, is_discrete=False, device=predictor.device,
+    scaler=predictor.scaler, n_episodes=10,
+    target_return=3600.0, return_scale=1000.0, seed=42,
+)
+print(res["rollout_mean_return"], res["rollout_std_return"])
+```
+
+**Independent reproduction (Apple M1, CPU):** nano 3484.0 ± 294.6
+(mean length 949.6), small 3574.0 ± 13.7 (mean length 1000.0) over 10
+episodes — matching the published CUDA numbers above
+(3462.99 / 3574.14). Small numeric differences on CPU are expected;
+the comparison target is the `runs/eval_*.json` artifacts, not this table.
 
 ---
 
