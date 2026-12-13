@@ -93,6 +93,8 @@ import numpy as np
 from huggingface_hub import snapshot_download
 from calibron.inference import DecisionPredictor
 
+# DecisionPredictor.from_pretrained loads a LOCAL exported directory
+# (config.json + model.safetensors + scaler.json), hence the snapshot.
 model_dir = snapshot_download("Cyrax321/calibron-d1-small")
 predictor = DecisionPredictor.from_pretrained(model_dir)
 
